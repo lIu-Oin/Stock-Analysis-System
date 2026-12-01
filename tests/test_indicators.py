@@ -281,23 +281,65 @@ class TechnicalIndicatorTests(unittest.TestCase):
         self.assertIn("avg_volume_21", legacy)
         self.assertNotIn("values", legacy)
 
+    def test_cli_reads_synthetic_daily_and_weekly_indicators(self):
+        bars = make_bars(540)
+        self.save(bars)
+        end = bars[-1].trade_date
+        checked = self.service.technical_indicators(
+            SYMBOL, START, end, expected_dates=[bar.trade_date for bar in bars],
+        )
+        self.assertTrue(checked["calendar_verified"])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertEqual(main(["--db", str(self.storage.path), "technical-indicators", SYMBOL,
+                                   "--start", START.isoformat(), "--end", end.isoformat(), "--latest"]), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["daily"]["end_date"], end.isoformat())
+        self.assertEqual(result["daily"]["sample_count"], 540)
+        self.assertEqual(result["weekly"]["sample_count"], 108)
+        for period in ("daily", "weekly"):
+            self.assertEqual(len(result[period]["rows"]), 2)
+            self.assertEqual(result[period]["rows"][-1]["values"],
+                             checked[period]["rows"][-1]["values"])
+        daily = result["daily"]["rows"][-1]["values"]
+        for key, number in reference_metrics(bars).items():
+            self.assertAlmostEqual(daily[key], number, places=7)
+        weekly = result["weekly"]["rows"][-1]
+        self.assertIsNone(weekly["values"]["expma120"])
+        self.assertIn("108/120", weekly["na_reasons"]["expma120"])
+
+
+class HistoricalReportIntegrationTests(unittest.TestCase):
     def test_real_report_tables_receive_service_values(self):
         code = "000762.SZ"
-        record = json.loads(next((ROOT / "data/reviews/000762").glob("*_数据核验.json")).read_text("utf-8-sig"))
+        review = next(iter(sorted((ROOT / "data/reviews/000762").glob("*_数据核验.json"))), None)
+        report_path = next((ROOT / "doc/个股").glob("SZ000762_*/2026-11-27_盘后分析.md"), None)
+        missing = []
+        if review is None:
+            missing.append("data/reviews/000762/*_数据核验.json")
+        if report_path is None:
+            missing.append("doc/个股/SZ000762_*/2026-11-27_盘后分析.md")
+        if missing:
+            self.skipTest("缺少真实历史验证材料：" + "、".join(missing))
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        storage = MarketStorage(Path(temp.name) / "test.duckdb")
+        record = json.loads(review.read_text("utf-8-sig"))
         bars = [DailyPrice(**{**row, "trade_date": date.fromisoformat(row["trade_date"]),
                              "trade_time": datetime.fromisoformat(row["trade_time"]),
                              "updated_at": datetime.fromisoformat(row["updated_at"])})
                 for row in record["daily"]["forward"]]
         start, end = map(date.fromisoformat, record["history_window"])
-        self.save(bars)
-        checked = self.service.technical_indicators(code, start, end, expected_dates=map(
+        with storage.connect() as con, storage.transaction(con):
+            storage.save_daily(con, bars)
+        checked = MarketService(storage).technical_indicators(code, start, end, expected_dates=map(
             date.fromisoformat, record["trade_calendar"]))
         self.assertTrue(checked["calendar_verified"])
         self.assertEqual(checked["daily"]["sample_count"], 508)
         self.assertEqual(checked["weekly"]["sample_count"], 108)
         output = io.StringIO()
         with redirect_stdout(output):
-            self.assertEqual(main(["--db", str(self.storage.path), "technical-indicators", code,
+            self.assertEqual(main(["--db", str(storage.path), "technical-indicators", code,
                                    "--start", start.isoformat(), "--end", end.isoformat(), "--latest"]), 0)
         report_data = json.loads(output.getvalue())
         daily = report_data["daily"]["rows"][-1]["values"]
@@ -308,7 +350,7 @@ class TechnicalIndicatorTests(unittest.TestCase):
         for key, number in reference_metrics(bars).items():
             self.assertAlmostEqual(daily[key], number, places=7)
 
-        report = next((ROOT / "doc/个股").glob("SZ000762_*/2026-11-27_盘后分析.md")).read_text("utf-8")
+        report = report_path.read_text("utf-8")
         template = (ROOT / "skill/研判输出模版 V3.0.md").read_text("utf-8")
         groups = {
             **{name: [daily[name.lower()]] for name in ("EXPMA5", "EXPMA12", "EXPMA20", "EXPMA50", "EXPMA120")},

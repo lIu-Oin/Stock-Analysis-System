@@ -33,6 +33,12 @@ QUERIES = {
     "notice-detail": ("已知公告序号的公告解读", "/api/news/notice/detail", "seq"),
 }
 
+# 同花顺官方接口文档将这些命令对应的端点限定在 AI 客户端。
+CLIENT_ONLY_QUERIES = frozenset({
+    "capital-flow", "capital-flow-history", "high-frequency",
+    "chip-dates", "chip-stocks", "news-events",
+})
+
 
 def _index_code(value: str) -> str:
     code = value.strip().upper()
@@ -52,6 +58,8 @@ def _bounded(low, high):
 
 def register_queries(commands, parse_date):
     for name, (help_text, _, options) in QUERIES.items():
+        if name in CLIENT_ONLY_QUERIES:
+            help_text += "（同花顺 AI 客户端专用）"
         command = commands.add_parser(name, help=help_text)
         for option in options.split():
             _add_option(command, option, parse_date)

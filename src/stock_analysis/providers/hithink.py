@@ -1,7 +1,6 @@
 """固定版本的同花顺官方 SDK 适配器。"""
 
 import json
-import os
 import sys
 from datetime import date, datetime, time, timezone
 from functools import cache
@@ -13,10 +12,16 @@ from ..models import (
     MARKET_TZ, Adjustment, DailyPrice, DataError, ProviderError, Quote, StockInfo,
     MarketQueryResult, number, stock_code, validate_adjustment, validate_window,
 )
-from ..queries import QUERIES
+from ..queries import CLIENT_ONLY_QUERIES, QUERIES
 
 SDK_COMMIT = "130b1e6b983864d8fea358ceb1a9019280937ad7"
 SDK_ROOT = Path(__file__).resolve().parents[3] / ".sdk-source" / f"Financial-API-{SDK_COMMIT}"
+BUSINESS_ERRORS = {
+    1001: "缺少必填参数", 1002: "参数格式无效", 1003: "参数超出范围", 1004: "参数冲突",
+    2001: "未认证", 2003: "无权限或 API Key 无效", 2004: "当前凭据未获接口授权",
+    3001: "标的不存在", 3002: "数据尚未准备", 3004: "标的类型不支持该接口",
+    4001: "请求限流", 5001: "服务端异常", 5002: "服务端或上游异常", 5003: "服务端或上游异常",
+}
 
 
 @cache
@@ -60,6 +65,8 @@ class HiThinkProvider:
         if name not in QUERIES:
             raise DataError("未知数据查询")
         label, endpoint, _ = QUERIES[name]
+        if name in CLIENT_ONLY_QUERIES:
+            raise ProviderError(f"同花顺{label}为 AI 客户端专用，普通 REST API 不可调用")
         request = params.copy()
         if "start" in request:
             start, end = request["start"], request["end"]
@@ -87,14 +94,19 @@ class HiThinkProvider:
         return {"version": sdk_version, "commit": SDK_COMMIT}
 
     def _request(self, operation: str, function: str, *args, **kwargs):
-        if not os.getenv("HITHINK_FINANCE_API_KEY", "").strip():
-            raise ProviderError("未设置环境变量 HITHINK_FINANCE_API_KEY")
         sdk, _ = _load_sdk()
+        try:
+            configured = bool(sdk.resolve_api_key())
+        except (RuntimeError, OSError, UnicodeError):
+            raise ProviderError("无法读取同花顺用户级凭据文件，请检查文件格式和访问权限") from None
+        if not configured:
+            raise ProviderError("未配置同花顺 API Key，请设置 HITHINK_FINANCE_API_KEY 或用户级 credentials.env")
         try:
             return getattr(sdk, function)(*args, **kwargs)
         except sdk.FuyaoApiError as exc:
             code = exc.code if type(exc.code) is int else "未知"
-            raise ProviderError(f"同花顺{operation}失败（业务码 {code}）") from None
+            reason = BUSINESS_ERRORS.get(code, "未识别的业务错误")
+            raise ProviderError(f"同花顺{operation}失败（{reason}，业务码 {code}）") from None
         except Exception as exc:
             # SDK / HTTP 异常可能携带上游原文，统一返回脱敏信息。
             raise ProviderError(f"同花顺{operation}失败（{type(exc).__name__}）") from None

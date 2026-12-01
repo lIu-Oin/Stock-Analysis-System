@@ -2,6 +2,8 @@
 
 本页用于 REST API 与 API Key 调用方的凭据创建、复用、持久配置和验证。具备浏览器与本地环境操作能力的 Agent 可完成配置，用户也可自行操作后通过安全输入交接。
 
+本项目的 Python CLI 沿用固定版本 SDK 的凭据解析。优先读取当前进程的 `HITHINK_FINANCE_API_KEY`，其次读取下表中的用户级 `credentials.env`，最后按顺序读取 SDK 兼容变量 `FUYAO_TOKEN`、`API_KEY`。兼容变量中的值必须是同花顺 REST API Key。Windows 的 `bin/SetApiKey.cmd` 仍可配置用户级环境变量，新启动的进程会从系统继承该值。可以用 `doctor` 验证当前凭据能否访问公开股票检索接口，其他接口权限以各自的授权结果为准。
+
 ## 推荐路径
 
 1. **先复用本地凭据**：检查用户级 `HITHINK_FINANCE_API_KEY`、用户级 `credentials.env`。已有 Key 通过最小真实请求时直接结束，不创建重复 Key。
