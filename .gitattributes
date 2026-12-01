@@ -1,0 +1,3 @@
+bin/SetApiKey.cmd text eol=crlf
+bin/run.bat text eol=crlf
+bin/setup.bat text eol=crlf

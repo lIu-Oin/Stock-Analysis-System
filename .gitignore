@@ -1,0 +1,16 @@
+.venv/
+venv/
+.venv.backup-*/
+.venv-bootstrap.lock
+.sdk-source/
+data/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.env
+.env.*
+*.duckdb
+*.duckdb.wal
+*.tmp
+sdk-source.zip

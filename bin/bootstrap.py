@@ -1,0 +1,173 @@
+"""Prepare the Windows project environment and launch the existing CLI."""
+
+import hashlib
+import json
+import msvcrt
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+from urllib.request import urlopen
+from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+VENV = ROOT / ".venv"
+PYTHON = VENV / "Scripts" / "python.exe"
+STAMP = VENV / ".stock-analysis-environment.json"
+PROJECT = ROOT / "pyproject.toml"
+CONSTRAINTS = Path(__file__).with_name("constraints-windows.txt")
+SDK_COMMIT = "130b1e6b983864d8fea358ceb1a9019280937ad7"
+SDK_NAME = f"Financial-API-{SDK_COMMIT}"
+SDK = ROOT / ".sdk-source" / SDK_NAME
+SDK_CLIENT = SDK / "python/toolkit/fuyao/scripts/fuyao_client.py"
+
+
+def log(message):
+    print(f"[股票分析] {message}", file=sys.stderr, flush=True)
+
+
+def supported(version, requirement):
+    # The project's current Requires-Python is a single lower bound.
+    minimum = requirement.removeprefix(">=").strip().split(".")
+    if not requirement.startswith(">=") or not all(part.isdecimal() for part in minimum):
+        raise ValueError(f"pyproject.toml 中的 Python 版本约束格式不受支持：{requirement}")
+    return tuple(version) >= tuple(map(int, minimum))
+
+
+def reject_redirected_venv():
+    if VENV.parent != ROOT or VENV.name != ".venv":
+        raise RuntimeError(f"虚拟环境路径不在预期位置：{VENV}")
+    if os.path.lexists(VENV):
+        attrs = VENV.lstat().st_file_attributes
+        if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT or VENV.resolve() != VENV:
+            raise RuntimeError(f"虚拟环境路径指向其他位置，已停止修改：{VENV}")
+
+
+def probe(requirement):
+    if not PYTHON.is_file() or not (VENV / "pyvenv.cfg").is_file():
+        return None
+    try:
+        check = subprocess.run(
+            [PYTHON, "-I", "-c", "import json, sys; print(json.dumps([sys.version_info[:3], "
+             "sys.prefix, sys.base_prefix, sys.executable, sys._base_executable]))"],
+            capture_output=True, text=True, encoding="ascii", errors="replace", check=True, timeout=15,
+        )
+        version, prefix, base_prefix, executable, base = json.loads(check.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if (Path(prefix).resolve() != VENV or Path(executable).resolve() != PYTHON
+            or Path(base_prefix).resolve() == VENV or not Path(base).is_file()
+            or not supported(version, requirement)):
+        return None
+    return version
+
+
+def read_stamp():
+    try:
+        stamp = json.loads(STAMP.read_text(encoding="utf-8"))
+        return stamp if isinstance(stamp, dict) else {}
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def ensure_sdk():
+    if SDK_CLIENT.is_file() and (SDK / "python/pyproject.toml").is_file():
+        return
+    if SDK.exists():
+        raise RuntimeError(f"同花顺 SDK 目录不完整，请移走该目录后重试：{SDK}")
+    log(f"正在下载同花顺 SDK，固定提交为 {SDK_COMMIT}。")
+    SDK.parent.mkdir(exist_ok=True)
+    url = f"https://codeload.github.com/Hithink-Tech-Org/Financial-API/zip/{SDK_COMMIT}"
+    with tempfile.TemporaryDirectory(dir=SDK.parent) as folder:
+        archive = Path(folder) / "sdk.zip"
+        with urlopen(url, timeout=30) as response, archive.open("wb") as destination:
+            shutil.copyfileobj(response, destination)
+        with ZipFile(archive) as source:
+            source.extractall(folder)
+        extracted = Path(folder) / SDK_NAME
+        if not (extracted / SDK_CLIENT.relative_to(SDK)).is_file():
+            raise RuntimeError(f"同花顺 SDK 压缩包缺少预期的客户端文件：{url}")
+        extracted.rename(SDK)
+
+
+def pip(*args):
+    # Ignore pip settings that could redirect installs outside this venv.
+    env = {key: value for key, value in os.environ.items()
+           if key.upper() not in {"PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_PYTHON"}}
+    env["PIP_CONFIG_FILE"] = os.devnull
+    subprocess.run([PYTHON, "-I", "-m", "pip", "--require-virtualenv",
+                    "--disable-pip-version-check", "--no-input", *args], check=True, env=env)
+
+
+def prepare(requirement):
+    reject_redirected_venv()
+    stamp = read_stamp()
+    version = probe(requirement)
+    if version is None or stamp.get("root", str(ROOT)) != str(ROOT):
+        if VENV.exists():
+            backup = ROOT / f".venv.backup-{uuid4().hex}"
+            VENV.rename(backup)
+            log(f"失效的虚拟环境已备份到 {backup.name}。")
+        log(f"正在使用 Python {sys.version.split()[0]} 创建 .venv。")
+        subprocess.run([sys.executable, "-I", "-m", "venv", VENV], check=True)
+        version = probe(requirement)
+        if version is None:
+            raise RuntimeError("新建的 .venv 未通过解释器检查。")
+        stamp = {}
+
+    ensure_sdk()
+    digest = hashlib.sha256()
+    for manifest in (PROJECT, CONSTRAINTS, SDK / "python/pyproject.toml"):
+        digest.update(hashlib.sha256(manifest.read_bytes()).digest())
+    expected = {"root": str(ROOT), "python": version, "manifests": digest.hexdigest(),
+                "sdk": SDK_COMMIT}
+    if stamp != expected:
+        log("正在将项目和同花顺 SDK 的依赖同步到 .venv。")
+        STAMP.unlink(missing_ok=True)
+        pip("install", "--constraint", CONSTRAINTS, "--editable", ROOT,
+            "--editable", SDK / "python")
+        pip("check")
+        pending = STAMP.with_suffix(".tmp")
+        pending.write_text(json.dumps(expected), encoding="utf-8")
+        pending.replace(STAMP)
+    log(f"运行环境已就绪（.venv，Python {'.'.join(map(str, version))}）。")
+
+
+def main():
+    try:
+        requirement = tomllib.loads(PROJECT.read_text(encoding="utf-8"))["project"]["requires-python"]
+        if (sys.prefix != sys.base_prefix or not supported(sys.version_info[:3], requirement)
+                or not Path(sys.executable).is_file()):
+            log(f"请安装符合 {requirement} 要求的 Python。下载地址：https://www.python.org/downloads/windows/")
+            return 2
+        # Windows releases the byte-range lock even if bootstrap is interrupted.
+        with (ROOT / ".venv-bootstrap.lock").open("a+b") as lock:
+            lock.seek(0)
+            for attempt in range(120):
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
+            else:
+                raise RuntimeError("等待另一个环境初始化进程完成时超时。")
+            prepare(requirement)
+        if os.getenv("STOCK_ANALYSIS_SETUP_ONLY") == "1":
+            log("环境初始化完成。")
+            return 0
+        args = sys.argv[1:] or ["--help"]
+        return subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *args], cwd=ROOT)
+    except (OSError, ValueError, RuntimeError, BadZipFile, subprocess.CalledProcessError) as error:
+        log(f"启动失败：{error}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
