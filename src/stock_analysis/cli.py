@@ -15,11 +15,13 @@ from .collection import (
 )
 from .models import DataError, MarketError, iso_date
 from .config import MODES, Settings
+from .automatic_research import STOCK_INPUT, analyze_task, run as run_automatic
 from .batch import plan_batch, run_batch
 from .operational_log import configure as configure_operation_log
 from .operations import backup_database, health_details, restore_drill, space_status
 from .repository import inspect_data
 from .providers.hithink import HiThinkProvider, SDK_COMMIT, SDK_ROOT
+from .quality_store import dispatch_import as import_quality, register_import as register_quality_import
 from .queries import QUERIES, _index_code, query_params, register_queries
 from .research import prepare_research
 from .sectors import prepare_sector
@@ -45,6 +47,10 @@ def _parser():
     doctor = commands.add_parser("doctor", help="检查本地运行环境、SDK 和数据库")
     doctor.add_argument("--online", action="store_true", help="显式执行有限鉴权探测")
     commands.add_parser("status", help="查看数据库状态")
+    register_quality_import(commands, _parse_date)
+    automatic = commands.add_parser("analyze", help="输入股票代码，自动采集并生成个股盘后研判")
+    automatic.add_argument("symbol", nargs="?")
+    automatic.add_argument("--retry-analysis", metavar="TASK_ID", help="只使用冻结研究包重新分析")
     migration = commands.add_parser("migrate-db", help="显式升级已有 DuckDB")
     migration.add_argument("--allow-existing", action="store_true", help="授权升级当前解析出的已有库")
     migration.add_argument("--backup", help="无 WAL 且与当前数据库摘要一致的独立备份")
@@ -76,7 +82,7 @@ def _parser():
     collect.add_argument("--dry-run", action="store_true")
     collect.add_argument("--refresh", action="store_true")
     collect.add_argument("--request-budget", type=int, default=100)
-    collect.add_argument("--statement-period", choices=("annual", "quarterly"), default="quarterly")
+    collect.add_argument("--statement-period", choices=("annual", "quarterly", "both"), default="quarterly")
     collection = commands.add_parser("collection-status", help="回读采集任务和页面检查点")
     collection.add_argument("run_id", type=UUID)
     collected = commands.add_parser("collected-data", help="从 DuckDB 回读规范化采集记录")
@@ -145,7 +151,7 @@ def _parser():
     commands.add_parser("disk-space", help="只读查询存储占用与空闲空间")
     register_workflow(commands, _parse_date)
     register_queries(commands, _parse_date)
-    return parser
+    return parser, automatic
 
 
 def _doctor(storage, provider):
@@ -198,7 +204,17 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    args = _parser().parse_args(argv)
+    parser, automatic = _parser()
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Global options take one value and must precede the command or bare code.
+    index = 0
+    while index < len(argv) and argv[index].split("=", 1)[0] in ("--db", "--config", "--mode"):
+        index += 1 if "=" in argv[index] else 2
+    if index < len(argv) and STOCK_INPUT.fullmatch(argv[index]):
+        argv.insert(index, "analyze")
+    args = parser.parse_args(argv)
+    if args.command == "analyze" and bool(args.symbol) == bool(args.retry_analysis):
+        automatic.error("请选择股票代码或 --retry-analysis")
     exit_code = 0
     try:
         settings = Settings.load(args.config)
@@ -209,12 +225,18 @@ def main(argv=None):
         if mode == "offline" and (online or (args.command == "collect-stock" and not args.dry_run)):
             raise DataError("离线模式禁止联网采集或鉴权")
         remote = mode != "offline" and (args.command in QUERIES or args.command in (
-            "search", "quote", "sync", "prepare-research", "prepare-sector",
+            "search", "quote", "sync", "prepare-research", "prepare-sector", "analyze",
         ) or online or getattr(args, "verify_calendar", False))
         provider = HiThinkProvider() if remote else None
         service = MarketService(storage, provider, mode=mode)
-        if args.command == "workflow":
+        if args.command == "analyze":
+            result = (analyze_task(storage, args.retry_analysis, now=service.clock, offline=mode == "offline")
+                      if args.retry_analysis else run_automatic(service, args.symbol))
+            exit_code = int(result["status"] != "COMPLETE")
+        elif args.command == "workflow":
             result, exit_code = dispatch_workflow(service, args, evaluation_windows=settings.evaluation_windows)
+        elif args.command == "import-quality":
+            result = import_quality(storage, args, now=service.clock())
         elif args.command == "batch":
             if args.dry_run:
                 result = plan_batch(service, settings.watchlist, args.start, args.end, args.endpoint,

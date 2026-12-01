@@ -3,6 +3,7 @@
 import json
 from datetime import datetime
 from decimal import Decimal
+from uuid import UUID
 
 from .collection import normalize_page
 from .migrations import schema_version
@@ -83,3 +84,52 @@ def save_corporate_action_coverage(storage, *, symbol, source, version, start, e
         _require_quality_schema(con)
         con.execute("INSERT INTO corporate_action_coverage VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (stock_code(symbol), source, version, start, end, observed_at, evidence_ref))
+
+
+def register_import(commands, parse_date):
+    parser = commands.add_parser("import-quality", help="导入已核验的正式研判证据")
+    kinds = parser.add_subparsers(dest="kind", required=True)
+    for kind in ("calendar", "security-status", "daily-release", "corporate-actions"):
+        command = kinds.add_parser(kind)
+        command.add_argument("--source", required=True)
+        command.add_argument("--observed-at", type=datetime.fromisoformat, required=True)
+        command.add_argument("--evidence-ref", required=True, help="可追溯的原始证据引用")
+        if kind != "calendar":
+            command.add_argument("--symbol", required=True)
+        if kind == "daily-release":
+            command.add_argument("--day", type=parse_date, required=True)
+            command.add_argument("--adjust", choices=("none", "forward"), required=True)
+            command.add_argument("--raw-id", type=UUID, required=True)
+            continue
+        command.add_argument("--version", required=True)
+        command.add_argument("--start", type=parse_date, required=True)
+        command.add_argument("--end", type=parse_date, required=True)
+        if kind == "calendar":
+            command.add_argument("--trade-date", type=parse_date, action="append", default=[])
+            command.add_argument("--storage-permission", choices=("VERIFIED",), required=True)
+        if kind == "security-status":
+            command.add_argument("--status", choices=("TRADING", "SUSPENDED", "NOT_LISTED", "DELISTED"),
+                                 required=True)
+
+
+def dispatch_import(storage, args, *, now):
+    _validate_evidence(args.evidence_ref, args.observed_at)
+    if args.observed_at > now:
+        raise DataError("证据观察时间不能晚于当前时间")
+    common = {"source": args.source, "evidence_ref": args.evidence_ref}
+    if args.kind == "daily-release":
+        confirm_daily_release(storage, **common, symbol=args.symbol, day=args.day,
+                              adjust=args.adjust, raw_id=args.raw_id, verified_at=args.observed_at)
+    else:
+        coverage = dict(common, version=args.version, start=args.start, end=args.end,
+                        observed_at=args.observed_at)
+        if args.kind == "calendar":
+            save_calendar_evidence(storage, **coverage, trade_dates=args.trade_date,
+                                   storage_permission=args.storage_permission)
+        elif args.kind == "security-status":
+            if args.end > args.observed_at.astimezone(MARKET_TZ).date():
+                raise DataError("证券状态覆盖终点晚于证据观察日")
+            save_security_status(storage, **coverage, symbol=args.symbol, status=args.status)
+        else:
+            save_corporate_action_coverage(storage, **coverage, symbol=args.symbol)
+    return {"status": "IMPORTED", "kind": args.kind, **common}

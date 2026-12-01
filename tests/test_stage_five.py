@@ -1,7 +1,9 @@
 import json
+import io
 import re
 import unittest
 from datetime import date, datetime, timedelta
+from contextlib import redirect_stdout
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,8 +11,8 @@ from unittest.mock import Mock, patch
 
 from stock_analysis.archive import TRACKING, history_refs
 from stock_analysis.collection import _ms, collect_stock
+from stock_analysis.cli import main
 from stock_analysis.models import MARKET_TZ, DataError
-from stock_analysis.quality_store import confirm_daily_release, save_calendar_evidence, save_security_status
 from stock_analysis.report_evidence import TEMPLATE
 from stock_analysis.services import MarketService
 from stock_analysis.storage import MarketStorage
@@ -35,12 +37,12 @@ class StageFiveTests(unittest.TestCase):
         self.service = MarketService(self.storage, self.remote, mode="offline", clock=lambda: self.now)
 
     def seed(self):
-        save_calendar_evidence(self.storage, source="fixture", version="fixture-cal", start=self.day, end=self.day,
-                               trade_dates=[self.day], observed_at=self.observed,
-                               evidence_ref="fixture:cal", storage_permission="VERIFIED")
-        save_security_status(self.storage, symbol=self.symbol, source="fixture", version="fixture-identity",
-                             start=self.day, end=self.day, status="TRADING", observed_at=self.observed,
-                             evidence_ref="fixture:status")
+        day = self.day.isoformat()
+        coverage = ["--start", day, "--end", day, "--version", "fixture"]
+        self.import_evidence("calendar", self.observed, "fixture", *coverage,
+                             "--trade-date", day, "--storage-permission", "VERIFIED")
+        self.import_evidence("security-status", self.observed, "fixture", *coverage,
+                             "--symbol", self.symbol, "--status", "TRADING")
         with self.storage.connect() as con:
             con.execute("INSERT INTO stock_info VALUES (?, '合成样本', 'hithink', ?)",
                         (self.symbol, self.observed))
@@ -63,9 +65,16 @@ class StageFiveTests(unittest.TestCase):
                             fetch=fetch, clock=lambda: self.observed)
         for page in run["pages"]:
             if page["endpoint_id"] == "daily":
-                confirm_daily_release(self.storage, symbol=self.symbol, source="hithink", day=self.day,
-                                      adjust=page["request_json"]["params"]["adjust"], raw_id=page["raw_id"],
-                                      verified_at=self.cutoff, evidence_ref="fixture:release")
+                self.import_evidence("daily-release", self.cutoff, "hithink", "--symbol", self.symbol,
+                                     "--day", day, "--adjust", page["request_json"]["params"]["adjust"],
+                                     "--raw-id", str(page["raw_id"]))
+
+    def import_evidence(self, kind, observed_at, source, *options):
+        argv = ["--mode", "offline", "--db", str(self.storage.path), "import-quality", kind,
+                "--source", source, "--observed-at", observed_at.isoformat(),
+                "--evidence-ref", f"fixture:{kind}", *options]
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(argv), 0)
 
     def start(self, **kwargs):
         return workflow.start(self.service, self.symbol, self.day, self.day, self.cutoff,

@@ -1,6 +1,7 @@
 """Explicit single-stock collection with immutable page evidence and resumable writes."""
 
 import json
+import duckdb
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -12,7 +13,7 @@ from .evidence import encode_evidence
 from .migrations import SCHEMA_VERSION, migrate, schema_version
 from .operational_log import request_event
 from .models import MARKET_TZ, DailyPrice, DataError, MarketError, stock_code, validate_prices, validate_window
-from .providers.raw_hithink import TransportError, classify, fetch_raw
+from .providers.raw_hithink import INVALID_ENVELOPE, TransportError, classify, fetch_raw
 from .queries import _index_code
 from .endpoint_registry import REGISTRY, STATEMENTS, authorized_endpoints
 from .quality import release_cutoff, utc_now
@@ -37,7 +38,8 @@ def _stamp(value):
     return datetime.fromtimestamp(value / 1000, MARKET_TZ)
 
 
-def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward"), *, coherent_forward=False, statement_period="quarterly"):
+def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward"), *,
+                     coherent_forward=False, statement_period="quarterly", split_statements=False):
     for name in endpoints:
         if name == "calendar":
             yield name, {}
@@ -54,8 +56,14 @@ def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("no
                     params.update(interval="1d", start=_ms(start), end=_ms(end, time(23, 59, 59, 999000)))
                 yield name, params
         elif name in STATEMENTS:
-            yield name, {"thscode": symbol, "period": statement_period,
-                         "start": _ms(start), "end": _ms(end, time(23, 59, 59, 999000))}
+            first = start
+            periods = ("annual", "quarterly") if statement_period == "both" else (statement_period,)
+            while first <= end:
+                last = min(end, date(first.year, 12, 31)) if split_statements else end
+                for period in periods:
+                    yield name, {"thscode": symbol, "period": period,
+                                 "start": _ms(first), "end": _ms(last, time(23, 59, 59, 999000))}
+                first = last + timedelta(days=1)
         elif name == "financial-indicators":
             for year in range(start.year, end.year + 1):
                 for quarter, month in enumerate((3, 6, 9, 12), 1):
@@ -262,7 +270,8 @@ class RequestBudget:
             raise TransportError("BUDGET_EXHAUSTED", "本次运行的请求预算已用尽", attempts=0)
         reserved = min(self.remaining, 3) if self.live else 1
         try:
-            result = self.fetch(path, params, budget=reserved) if self.live else self.fetch(path, params)
+            result = (self.fetch(path, params, budget=reserved, preserve_invalid_envelope=True)
+                      if self.live else self.fetch(path, params))
         except TransportError as exc:
             self.remaining -= exc.diagnostics.get("attempts", 0)
             raise
@@ -289,7 +298,8 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
         if previous and previous[0] in ("SUCCESS", "EMPTY", "REUSED"):
             return False, None
         pending = con.execute("""
-            SELECT a.attempt_id, r.raw_id, r.http_status, r.response_json, r.fetched_at, a.diagnostics
+            SELECT a.attempt_id, r.raw_id, r.http_status, r.response_json, r.fetched_at,
+                   a.diagnostics, r.business_status
             FROM collection_attempts a JOIN api_raw_responses r USING (raw_id)
             WHERE a.run_id = ? AND a.page_key = ? AND a.status = 'RAW_SAVED'
             ORDER BY a.started_at DESC, a.attempt_id DESC LIMIT 1
@@ -310,8 +320,9 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
     diagnostics = {}
     try:
         if pending:
-            attempt_id, raw_id, http, text, fetched_at, stored_diagnostics = pending
-            envelope = json.loads(text, parse_float=Decimal)
+            attempt_id, raw_id, http, text, fetched_at, stored_diagnostics, business_status = pending
+            envelope = ({"code": INVALID_ENVELOPE} if business_status == INVALID_ENVELOPE
+                        else json.loads(text, parse_float=Decimal))
             diagnostics = json.loads(stored_diagnostics)
         else:
             result = fetch(ENDPOINTS[name], params)
@@ -326,6 +337,8 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
                 _finish_attempt(con, attempt_id, "RAW_SAVED", diagnostics, raw_id)
         code = envelope["code"]
         category = classify(http, code)
+        if http == 200 and code == INVALID_ENVELOPE:
+            category = "SCHEMA_MISMATCH"
         diagnostics = {**diagnostics, "category": category, "http_status": http, "business_code": code}
         if category != "SUCCESS":
             status = "BLOCKED" if category in ("AUTH_FAILED", "PERMISSION_DENIED") else "FAILED"
@@ -345,6 +358,11 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
                 """, [(raw_id, name, record[0], record[1], record[7]) for record in records])
             _checkpoint(con, run_id, page_key, name, request, status, len(records), error, raw_id)
             _finish_attempt(con, attempt_id, status, diagnostics, raw_id)
+    except duckdb.Error:
+        # The raw response transaction is independent. Leave RAW_SAVED available
+        # for replay if the normalization transaction rolls back.
+        request_event(run_id, name, symbol, "FAILED", {"category": "DATABASE_WRITE_FAILED"})
+        raise
     except (MarketError, KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         category = getattr(exc, "category", None)
         if category is None:
@@ -362,19 +380,21 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
 
 def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pages=20,
                   run_id=None, fetch=None, adjustments=("none", "forward"), clock=utc_now,
-                  request_budget=100, refresh=False, statement_period="quarterly", dry_run=False):
+                  request_budget=100, refresh=False, statement_period="quarterly", dry_run=False,
+                  continue_on_rate_limit=False, reuse_news=False):
     if not 1 <= news_pages <= 20:
         raise DataError("每次新闻采集须限制为 1 至 20 页")
     if not adjustments or not set(adjustments) <= {"none", "forward"}:
         raise DataError("采集复权口径无效")
-    if statement_period not in ("quarterly", "annual"):
-        raise DataError("财报口径须为年度或季度")
+    if statement_period not in ("quarterly", "annual", "both"):
+        raise DataError("财报口径须为年度、季度或二者兼取")
     if dry_run:
         if run_id is not None:
             raise DataError("dry-run 规划新任务；已有任务请使用 collection-status 回读")
         return plan_collection(storage, symbol, start, end, endpoints, indices=indices,
                                news_pages=news_pages, request_budget=request_budget, refresh=refresh,
-                               adjustments=adjustments, statement_period=statement_period, clock=clock)
+                               adjustments=adjustments, statement_period=statement_period, clock=clock,
+                               reuse_news=reuse_news)
     if type(request_budget) is not int or not 1 <= request_budget <= 500:
         raise DataError("请求预算须为 1 至 500")
     live = fetch is None
@@ -383,7 +403,8 @@ def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pa
     runner = RequestBudget(fetch_raw if live else fetch, request_budget, live)
     with storage.collection_lock():
         return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id,
-                              runner, adjustments, clock, request_budget, refresh, live, statement_period)
+                              runner, adjustments, clock, request_budget, refresh, live, statement_period,
+                              continue_on_rate_limit, reuse_news)
 
 
 def _validate_scope(symbol, start, end, endpoints, indices, clock):
@@ -404,8 +425,6 @@ def _validate_scope(symbol, start, end, endpoints, indices, clock):
 
 
 def _cached_page(storage, con, endpoint, params, request, symbol, now):
-    if endpoint == "stock-news":
-        return None
     # Explicitly shared requests have no security-specific scope.
     shared = endpoint in ("calendar", "index-daily", "sector-members")
     if schema_version(con) < 3:
@@ -414,7 +433,8 @@ def _cached_page(storage, con, endpoint, params, request, symbol, now):
         SELECT raw.raw_id, p.row_count, raw.fetched_at
         FROM api_sync_checkpoints p JOIN api_raw_responses raw USING (raw_id)
         JOIN api_sync_runs r ON r.run_id = p.run_id
-        WHERE p.endpoint_id = ? AND p.request_json = ? AND p.status = 'SUCCESS'
+        WHERE p.endpoint_id = ? AND p.request_json = ?
+          AND (p.status = 'SUCCESS' OR (p.endpoint_id = 'stock-news' AND p.status = 'EMPTY'))
           AND raw.http_status = 200 AND raw.business_status = 0 AND raw.fetched_at <= ?
           AND r.source = 'hithink' AND (? OR r.symbol = ?)
         ORDER BY raw.fetched_at DESC, raw.raw_id DESC LIMIT 1
@@ -427,7 +447,14 @@ def _cached_page(storage, con, endpoint, params, request, symbol, now):
 
         start, end = _stamp(params["start"]).date(), _stamp(params["end"]).date()
         coverage, _ = daily_quality(storage, con, symbol, "hithink", params["adjust"], start, end, now)
-        if not coverage["formal_ready"] or str(row[0]) not in coverage["series"]["observation_raw_ids"]:
+        verified = coverage["formal_ready"] and str(row[0]) in coverage["series"]["observation_raw_ids"]
+        # A recently collected, successfully normalized page need not be downloaded
+        # again just because independent formal-release evidence is still missing.
+        stable = params["adjust"] == "none" and end < now.astimezone(MARKET_TZ).date()
+        ttl = timedelta(days=30) if stable else timedelta(hours=6)
+        usable = (age <= ttl and row[2] >= release_cutoff(end)
+                  and coverage["consistency"] != "CONFLICT" and not coverage["missing_dates"])
+        if not verified and not usable:
             return None
         if params["adjust"] == "forward":
             changed = con.execute("""
@@ -438,8 +465,13 @@ def _cached_page(storage, con, endpoint, params, request, symbol, now):
             if changed:
                 return None
         return row[:2]
-    seconds = {"calendar": 3600, "quote": 300, "auction": 60, "valuation": 300,
+    seconds = {"calendar": 3600, "quote": 300, "auction": 60, "valuation": 300, "stock-news": 300,
                "sector-members": 3600, "index-daily": 3600, "corporate-actions": 86400}
+    year = now.astimezone(MARKET_TZ).year
+    if endpoint in STATEMENTS and _stamp(params["end"]).year < year - 1:
+        return row[:2] if age <= timedelta(days=30) else None
+    if endpoint == "financial-indicators" and int(params["report"][:4]) < year - 1:
+        return row[:2] if age <= timedelta(days=30) else None
     if endpoint in ("quote", "auction", "valuation", "sector-members"):
         data_time = con.execute("""
             SELECT min(n.data_time) FROM api_record_observations o JOIN api_normalized_records n
@@ -451,9 +483,9 @@ def _cached_page(storage, con, endpoint, params, request, symbol, now):
 
 
 def _incremental_pages(storage, con, pages, symbol, now):
-    """Keep verified unadjusted prefixes. Forward series remain a single request."""
+    """Reuse eligible historical prefixes. Forward series remain a single request."""
     for endpoint, params in pages:
-        if endpoint != "daily" or params["adjust"] != "none":
+        if endpoint not in STATEMENTS and (endpoint != "daily" or params["adjust"] != "none"):
             yield endpoint, params
             continue
         remaining = params.copy()
@@ -461,13 +493,15 @@ def _incremental_pages(storage, con, pages, symbol, now):
             candidates = con.execute("""
                 SELECT p.request_json, json_extract(p.request_json, '$.params.end')::BIGINT AS stop
                 FROM api_sync_checkpoints p JOIN api_sync_runs r USING (run_id)
-                WHERE p.endpoint_id = 'daily' AND p.status = 'SUCCESS'
+                WHERE p.endpoint_id = ? AND p.status = 'SUCCESS'
                   AND r.symbol = ? AND r.source = 'hithink'
-                  AND json_extract_string(p.request_json, '$.params.adjust') = 'none'
-                  AND json_extract(p.request_json, '$.params.start')::BIGINT = ?
-                  AND json_extract(p.request_json, '$.params.end')::BIGINT < ?
+                  AND json_extract_string(p.request_json, '$.params.adjust') IS NOT DISTINCT FROM ?
+                  AND json_extract_string(p.request_json, '$.params.period') IS NOT DISTINCT FROM ?
+                  AND json_extract(p.request_json, '$.params.start')::BIGINT <= ?
+                  AND json_extract(p.request_json, '$.params.end')::BIGINT BETWEEN ? AND ?
                 GROUP BY 1, 2 ORDER BY stop DESC
-            """, (symbol, remaining["start"], remaining["end"])).fetchall()
+            """, (endpoint, symbol, remaining.get("adjust"), remaining.get("period"),
+                 remaining["start"], remaining["start"], remaining["end"])).fetchall()
             for request, _ in candidates:
                 prefix = json.loads(request)["params"]
                 if _cached_page(storage, con, endpoint, prefix, request, symbol, now):
@@ -481,7 +515,7 @@ def _incremental_pages(storage, con, pages, symbol, now):
 
 
 def plan_collection(storage, symbol, start, end, endpoints, *, indices, news_pages, request_budget,
-                    refresh, adjustments, statement_period, clock):
+                    refresh, adjustments, statement_period, clock, reuse_news=False):
     from contextlib import nullcontext
 
     if type(request_budget) is not int or not 1 <= request_budget <= 500:
@@ -492,12 +526,14 @@ def plan_collection(storage, symbol, start, end, endpoints, *, indices, news_pag
     context = storage.connect_read_only() if storage.path.exists() else nullcontext(None)
     with context as con:
         requested = collection_pages(symbol, start, end, dict.fromkeys(endpoints), indices,
-                                     adjustments, coherent_forward=True, statement_period=statement_period)
+                                     adjustments, coherent_forward=True, statement_period=statement_period,
+                                     split_statements=True)
         if con is not None and not refresh and schema_version(con) >= 3:
             requested = _incremental_pages(storage, con, requested, symbol, now)
         for name, params in requested:
             _, request = encode_evidence({"endpoint": name, "params": params})
-            reusable = con is not None and not refresh and _cached_page(storage, con, name, params, request, symbol, now)
+            reusable = (con is not None and not refresh and (name != "stock-news" or reuse_news)
+                        and _cached_page(storage, con, name, params, request, symbol, now))
             pages.append({"endpoint": name, "params": params, "decision": "REUSE" if reusable else "REQUEST",
                           "coverage_status": "UNVERIFIED", "authorization": "DECLARED" if name in allowed else "BLOCKED"})
     minimum = sum(page["decision"] == "REQUEST" for page in pages)
@@ -509,10 +545,13 @@ def plan_collection(storage, symbol, start, end, endpoints, *, indices, news_pag
             "scope": "explicit_single_security", "refresh": refresh}
 
 
-def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments, clock, request_budget, refresh, live, statement_period):
+def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch,
+                   adjustments, clock, request_budget, refresh, live, statement_period,
+                   continue_on_rate_limit, reuse_news):
     symbol, indices, now = _validate_scope(symbol, start, end, endpoints, indices, clock)
     plan = (symbol, start, end, dict.fromkeys(endpoints), indices, adjustments)
-    pages = list(collection_pages(*plan, coherent_forward=True, statement_period=statement_period))
+    pages = list(collection_pages(*plan, coherent_forward=True, statement_period=statement_period,
+                                  split_statements=True))
     if not pages:
         raise DataError("范围内没有可请求的页面")
     page_keys = [(name, *encode_evidence({"endpoint": name, "params": params})) for name, params in pages]
@@ -572,7 +611,8 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
                 VALUES (?, 'hithink', ?, ?, 'RUNNING')
             """, (run_id, symbol, now))
             for (name, page_key, request), (_, params) in zip(page_keys, pages):
-                cached = None if refresh else _cached_page(storage, con, name, params, request, symbol, now)
+                cached = (_cached_page(storage, con, name, params, request, symbol, now)
+                          if not refresh and (name != "stock-news" or reuse_news) else None)
                 if cached:
                     _checkpoint(con, run_id, page_key, name, request, "REUSED", cached[1], None, cached[0])
                 else:
@@ -590,9 +630,13 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
     news_truncated = False
     global_block = False
     stop_reason = None
+    throttled_endpoints = set()
     for name, params in pages:
+        if name in throttled_endpoints:
+            continue
         if name == "stock-news":
-            news_truncated, category = _collect_news(storage, run_id, params, symbol, fetch, news_pages)
+            news_truncated, category = _collect_news(storage, run_id, params, symbol, fetch, news_pages,
+                                                     reuse_at=now if reuse_news and not refresh else None)
             if news_truncated:
                 stop_reason = category or "NEWS_PAGE_BUDGET"
         else:
@@ -601,7 +645,10 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
             stop_reason = category
             global_block = True
             break
-        if category in ("BUDGET_EXHAUSTED", "RATE_LIMITED"):
+        if category == "RATE_LIMITED" and continue_on_rate_limit:
+            throttled_endpoints.add(name)
+            stop_reason = category
+        elif category in ("BUDGET_EXHAUSTED", "RATE_LIMITED"):
             stop_reason = category
             break
     with storage.connect() as con, storage.transaction(con):
@@ -621,7 +668,7 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
         return collection_status(storage, con, run_id, as_of=finished_at)
 
 
-def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
+def _collect_news(storage, run_id, params, symbol, fetch, page_limit, *, reuse_at):
     seen = set()
     new_requests = 0
     while True:
@@ -634,10 +681,16 @@ def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
             previous = con.execute("""
                 SELECT status FROM api_sync_checkpoints WHERE run_id = ? AND page_key = ?
             """, (run_id, page_key)).fetchone()
+            if previous is None and reuse_at is not None:
+                cached = _cached_page(storage, con, "stock-news", params, request, symbol, reuse_at)
+                if cached:
+                    _checkpoint(con, run_id, page_key, "stock-news", request, "REUSED", cached[1], None, cached[0])
+                    previous = ("REUSED",)
             recoverable = con.execute("""
                 SELECT 1 FROM collection_attempts WHERE run_id = ? AND page_key = ? AND status = 'RAW_SAVED'
             """, (run_id, page_key)).fetchone()
-            if not recoverable and (not previous or previous[0] not in ("SUCCESS", "EMPTY")) and new_requests >= page_limit:
+            if (not recoverable and (not previous or previous[0] not in ("SUCCESS", "EMPTY", "REUSED"))
+                    and new_requests >= page_limit):
                 return True, None
             con.execute("""
                 INSERT INTO api_sync_checkpoints (run_id, page_key, endpoint_id, request_json, status)
@@ -645,6 +698,8 @@ def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
             """, (run_id, page_key, request))
         contacted, category = _collect_page(storage, run_id, "stock-news", params, symbol, fetch)
         new_requests += int(contacted)
+        if not previous or previous[0] != "REUSED":
+            reuse_at = None
         if category not in (None, "SUCCESS"):
             if cursor != "first" and category == "REQUEST_REJECTED":
                 return True, "CURSOR_REJECTED_START_NEW_TASK"
@@ -653,7 +708,7 @@ def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
             row = con.execute("""
                 SELECT raw.response_json FROM api_sync_checkpoints page
                 JOIN api_raw_responses raw ON page.raw_id = raw.raw_id
-                WHERE page.run_id = ? AND page.page_key = ? AND page.status IN ('SUCCESS', 'EMPTY')
+                WHERE page.run_id = ? AND page.page_key = ? AND page.status IN ('SUCCESS', 'EMPTY', 'REUSED')
             """, (run_id, page_key)).fetchone()
         if not row:
             return False, None
@@ -713,14 +768,14 @@ def collection_status(storage, con, run_id, *, include_quality=True, as_of=None)
                     FROM api_sync_checkpoints p JOIN api_record_observations o ON o.raw_id = p.raw_id
                     JOIN api_normalized_records n ON n.source = o.source AND n.endpoint_id = o.endpoint_id
                       AND n.symbol = o.symbol AND n.record_key = o.record_key AND n.content_hash = o.content_hash
-                    WHERE p.run_id = ? AND p.endpoint_id = 'stock-news' AND p.status = 'SUCCESS'
+                    WHERE p.run_id = ? AND p.endpoint_id = 'stock-news' AND p.status IN ('SUCCESS', 'REUSED')
                 """, (run_id,)).fetchone() if tasks else (None, None)
                 coverage["earliest_publication"], coverage["latest_publication"] = published
                 last = con.execute("""
                     SELECT json_extract(r.response_json, '$.data.has_more')
                     FROM api_sync_checkpoints p JOIN api_raw_responses r USING (raw_id)
                     WHERE p.run_id = ? AND p.endpoint_id = 'stock-news'
-                      AND p.status IN ('SUCCESS', 'EMPTY')
+                      AND p.status IN ('SUCCESS', 'EMPTY', 'REUSED')
                     ORDER BY p.updated_at DESC, r.fetched_at DESC LIMIT 1
                 """, (run_id,)).fetchone()
                 terminal = last and last[0] == "false" and not coverage["unfinished_pages"]

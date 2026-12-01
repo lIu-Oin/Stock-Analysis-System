@@ -112,7 +112,7 @@ def _frozen_for_task(storage, task_id, symbol, source, kind="stock_research"):
 
 
 def start(service, symbol, first, end, as_of, *, history_root, revision=None, task_type="post_close",
-          sector=None, benchmark=None):
+          sector=None, benchmark=None, collection_context=None):
     if task_type != "post_close":
         raise DataError("该类型缺正式模板，请依适用规范作为专项分析交付")
     symbol = stock_code(symbol)
@@ -127,6 +127,8 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
                   "revision_reason": revision, "normative_refs": protocol_refs()}
     if sector and benchmark:
         definition.update(sector=sector, benchmark=benchmark)
+    if collection_context is not None:
+        definition["collection"] = collection_context
     task_id, contents = encode_evidence(definition)
     storage = service.storage
     with storage._lock("workflow"):
@@ -174,6 +176,8 @@ def packet(storage, task_id):
               "calculation_version": payload["indicators"]["calculation_version"],
               "historical_research": payload["historical_research"], "data_quality": payload["data_quality"],
               "normative_refs": task["definition"]["normative_refs"]}
+    if "collection" in task["definition"]:
+        common["collection"] = task["definition"]["collection"]
     if record["quality_status"] == "D":
         return {**common, "security": payload["security"], "market_phase": payload["market_phase"],
                 "source_refs": [], "missing_fields": payload["data_quality"]["missing_modules"]}

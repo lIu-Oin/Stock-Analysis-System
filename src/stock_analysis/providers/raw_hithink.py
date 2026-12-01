@@ -14,6 +14,7 @@ from ..models import ProviderError
 from .hithink import _load_sdk
 
 MAX_BYTES = 16 * 1024 * 1024
+INVALID_ENVELOPE = -1
 RETRYABLE = {"RATE_LIMITED", "NETWORK_TIMEOUT", "DATA_NOT_READY", "UPSTREAM_ERROR"}
 
 
@@ -95,7 +96,8 @@ def _delay(header, clock):
 
 
 def fetch_raw(endpoint, params, *, sdk=None, key=None, sleep=time.sleep, monotonic=time.monotonic,
-              clock=lambda: datetime.now(timezone.utc), jitter=random.random, budget=3):
+              clock=lambda: datetime.now(timezone.utc), jitter=random.random, budget=3,
+              preserve_invalid_envelope=False):
     if not endpoint.startswith("/api/") or any(char in endpoint for char in "?#\\"):
         raise TransportError("REQUEST_REJECTED", "接口路径无效")
     if sdk is None:
@@ -138,11 +140,14 @@ def fetch_raw(endpoint, params, *, sdk=None, key=None, sleep=time.sleep, monoton
             try:
                 text = content.decode("utf-8")
                 envelope = json.loads(text, parse_float=Decimal)
-                if not isinstance(envelope, dict) or type(envelope.get("code")) is not int:
-                    raise ValueError
                 if (key in text or key in json.dumps(envelope, default=str, ensure_ascii=False)
                         or _contains_credential_field(envelope)):
                     raise TransportError("SCHEMA_MISMATCH", "响应包含凭据相关内容，未保存", **details)
+                if (not isinstance(envelope, dict) or type(envelope.get("code")) is not int
+                        or not -(2 ** 31) <= envelope["code"] < 2 ** 31):
+                    if not preserve_invalid_envelope:
+                        raise ValueError
+                    envelope = {"code": INVALID_ENVELOPE}
             except (UnicodeError, ValueError, RecursionError):
                 category = classify(http, 0) if http != 200 else "SCHEMA_MISMATCH"
                 raise TransportError(category, "响应不是有效业务 JSON", **details) from None
