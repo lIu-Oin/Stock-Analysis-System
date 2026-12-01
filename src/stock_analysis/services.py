@@ -285,13 +285,13 @@ class MarketService:
         validate_window(start, end)
         if formal:
             with self.storage.connect_read_only() as con, self.storage.transaction(con):
-                quality, bars = daily_quality(self.storage, con, symbol, self.source, "forward",
-                                              start, end, self.clock())
+                quality, bars = self._indicator_window(con, symbol, start, end, self.clock())
             expected = set(quality["expected_dates"])
             rows = [row for row in bars if row["trade_date"] in expected] if quality["formal_ready"] else []
             reason = None if quality["formal_ready"] else "缺少正式的覆盖、发布或前复权一致性证据"
-            result = calculate_technical(rows, symbol=symbol, source=self.source, start=start, end=end,
-                                         expected_dates=expected, load_error=reason)
+            result = calculate_technical(rows, symbol=symbol, source=self.source, start=quality["start"], end=end,
+                                         expected_dates=expected, load_error=reason, display_start=start,
+                                         calendar_evidence=quality["week_calendar_evidence"])
             result["formal_ready"] = quality["formal_ready"]
             result["quality_evidence"] = quality
             result["data_version"] = quality["series"]["series_version"]
@@ -332,7 +332,7 @@ class MarketService:
         with self.storage.connect_read_only() as con, self.storage.transaction(con):
             calendar = calendar_quality(self.storage, con, self.source, end, end, as_of=as_of)
             target, bars = daily_quality(self.storage, con, symbol, self.source, "none", end, end, as_of)
-            history, forward = daily_quality(self.storage, con, symbol, self.source, "forward", start, end, as_of)
+            history, forward = self._indicator_window(con, symbol, start, end, as_of)
         today = as_of.astimezone(MARKET_TZ).date()
         if end == today:
             is_open = end in calendar["days"] if calendar["status"] == "COMPLETE" else None
@@ -342,6 +342,18 @@ class MarketService:
                      if calendar["status"] == "COMPLETE" and end not in calendar["days"] else "UNKNOWN")
         return {"target": target, "target_bars": bars, "history": history,
                 "history_bars": forward, "market_phase": phase}
+
+    def _indicator_window(self, con, symbol, start, end, as_of):
+        history, bars = daily_quality(self.storage, con, symbol, self.source, "forward", start, end, as_of)
+        series = history["series"]
+        windows = series["request_windows"]
+        if history["formal_ready"] and windows and windows[0]["start"] < start:
+            history, bars = daily_quality(self.storage, con, symbol, self.source, "forward",
+                                           windows[0]["start"], end, as_of, version=series["run_id"])
+        friday = end + timedelta(days=(4 - end.weekday()) % 7) if end.weekday() < 4 else end
+        calendar = calendar_quality(self.storage, con, self.source, history["start"], friday, as_of=as_of)
+        history["week_calendar_evidence"] = calendar["evidence"]
+        return history, bars
 
     def latest_confirmed_date(self, symbol, start, as_of):
         end = as_of.astimezone(MARKET_TZ).date()

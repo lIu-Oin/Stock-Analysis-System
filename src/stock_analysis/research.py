@@ -2,9 +2,16 @@
 
 from datetime import datetime, time
 
-from .indicators import calculate_technical
+import duckdb
 
+from .analysis_metrics import (
+    ANALYSIS_VERSION, auction_metrics, financial_metrics, module, news_metrics,
+    price_behavior, technical_facts, valuation_metrics,
+)
+from .indicators import calculate_technical
 from .models import MARKET_TZ, DataError, MarketError, stock_code, validate_window
+from .repository import record_versions
+from .sectors import stored_sector_metrics
 
 
 def grade_research(modules):
@@ -23,7 +30,49 @@ def grade_research(modules):
             ["data_verification", *(name for name in modules if name not in missing)]}
 
 
-def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None):
+def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
+    with storage.connect_read_only() as con, storage.transaction(con):
+        def visible(endpoint):
+            return record_versions(storage, con, endpoint, symbol, source, mode="as_of", as_of=cutoff)
+
+        def financial():
+            return financial_metrics({
+                name: [row for row in visible(name)
+                       if row["data_date"] is not None and row["data_date"] <= end]
+                for name in ("income-statement", "cash-flow-statement")
+            }, as_of=cutoff)
+
+        def valuation():
+            return valuation_metrics([row for row in visible("valuation") if row["data_date"] <= end], as_of=cutoff)
+
+        def news():
+            return news_metrics([row for row in visible("stock-news")
+                                 if row["published_at"].astimezone(MARKET_TZ).date() <= end], as_of=cutoff)
+
+        loaders = {
+            "financials": financial,
+            "valuation": valuation,
+            "news": news,
+            "market_features": lambda: auction_metrics(visible("auction"), as_of=cutoff, end=end),
+            "sector": lambda: stored_sector_metrics(storage, con, sector, benchmark, symbol, source,
+                                                     start, end, cutoff) if sector and benchmark else
+                      module({}, reason="未指定已核验的个股板块和比较基准"),
+        }
+        results = {}
+        for name, load in loaders.items():
+            try:
+                results[name] = load()
+            except (MarketError, ArithmeticError, duckdb.Error, KeyError, ValueError, TypeError) as exc:
+                results[name] = module({}, reason=f"模块回读或计算失败（{type(exc).__name__}）")
+    results["moneyflow"] = {
+        **module({}, reason="同花顺资金流端点为客户端专用，当前缺少可核验资金流"),
+        "status": "PERMISSION_DENIED",
+    }
+    return results
+
+
+def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
+                     sector=None, benchmark=None):
     symbol = stock_code(symbol)
     now = service.clock()
     if as_of is not None and (as_of.utcoffset() is None or as_of > now):
@@ -80,9 +129,10 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
     }
     forward = windows["history_bars"]
     expected = set(history.get("expected_dates", []))
+    accepted_forward = [row for row in forward if row["trade_date"] in expected] if history_ready else []
     indicators = calculate_technical(
-        [row for row in forward if row["trade_date"] in expected] if history_ready else [],
-        symbol=symbol, source=service.source, start=start, end=end, expected_dates=expected,
+        accepted_forward, symbol=symbol, source=service.source, start=history.get("start", start), end=end,
+        expected_dates=expected, calendar_evidence=history.get("week_calendar_evidence"),
         load_error=None if history_ready else modules["history"]["reason"],
     )
     indicators["series"] = history.get("series")
@@ -93,13 +143,31 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
     modules["indicators"] = complete if warmed else {
         "status": "UNKNOWN", "reason": "日线或周线关键指标缺失或未达到预热窗口",
     }
+    analytics = {}
+    if all(modules[name]["status"] == "COMPLETE" for name in ("security", "target_date", "target_daily")):
+        analytics = _auxiliary(service.storage, symbol, service.source, start, end, cutoff, sector, benchmark)
+        try:
+            analytics["price_behavior"] = price_behavior(accepted_forward, bar, indicators,
+                                                          series=history.get("series"), as_of=cutoff)
+        except ArithmeticError:
+            analytics["price_behavior"] = module({}, reason="量价浮点运算超出有效范围")
+        analytics["technical_facts"] = technical_facts(indicators, as_of=cutoff)
+    else:
+        analytics = {name: module({}, reason="核心证据未通过，仅交付数据核验")
+                     for name in ("sector", "financials", "valuation", "moneyflow", "news")}
     for name in ("sector", "financials", "valuation", "moneyflow", "news"):
-        modules[name] = {"status": "UNKNOWN", "reason": "本数据包未取得经核验的辅助模块"}
+        modules[name] = {key: value for key, value in analytics[name].items() if key != "facts"}
+    indicators["requested_start"] = start
+    for period in ("daily", "weekly"):
+        data = indicators[period]
+        data["rows"] = [row for row in data["rows"] if row["trade_date"] >= start]
+        data["displayed_count"] = len(data["rows"])
     quality = grade_research(modules)
     payload = {"security": security, "source": service.source, "start": start, "end": end,
                "as_of": cutoff, "market_phase": windows["market_phase"],
                "target_daily": bar, "indicators": indicators, "modules": modules,
                "target_coverage": target, "history_coverage": history,
-               "data_quality": quality, "sync_errors": sync_errors}
+               "data_quality": quality, "sync_errors": sync_errors,
+               "analysis_version": ANALYSIS_VERSION, "analysis_modules": analytics}
     return service.storage.freeze_evidence("stock_research", symbol, service.source, end,
                                            quality["grade"], payload)

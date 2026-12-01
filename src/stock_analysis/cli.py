@@ -94,12 +94,15 @@ def _parser():
     research.add_argument("--start", type=_parse_date, required=True)
     research.add_argument("--end", type=_parse_date, help="省略时选择最近已确认的有效交易日")
     research.add_argument("--as-of", type=datetime.fromisoformat, help="含时区的历史研判时点")
+    research.add_argument("--sector", type=_index_code)
+    research.add_argument("--benchmark", type=_index_code)
     research.add_argument("--sync", action="store_true", help="按本次范围同步目标日行情和前复权历史")
     sector = commands.add_parser("prepare-sector", help="比较板块与基准，并按本地成分股表现排序")
     sector.add_argument("sector", type=_index_code)
     sector.add_argument("benchmark", type=_index_code)
     sector.add_argument("--start", type=_parse_date, required=True)
     sector.add_argument("--end", type=_parse_date, required=True)
+    sector.add_argument("--as-of", type=datetime.fromisoformat, help="读取时点内本地行情和成分")
     for name, help_text in (
         ("sync", "同步单股历史日K"),
         ("daily", "查询本地日K"),
@@ -216,10 +219,13 @@ def main(argv=None):
         elif args.command == "quote":
             result = service.quote(args.symbol)
         elif args.command == "prepare-research":
-            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh", as_of=args.as_of)
+            if bool(args.sector) != bool(args.benchmark):
+                raise DataError("板块与基准指数须同时指定")
+            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh",
+                                      as_of=args.as_of, sector=args.sector, benchmark=args.benchmark)
             exit_code = int(result["quality_status"] == "D")
         elif args.command == "prepare-sector":
-            result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end)
+            result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end, as_of=args.as_of)
         elif args.command == "technical-indicators":
             result = service.technical_indicators(
                 args.symbol, args.start, args.end, verify_calendar=args.verify_calendar, formal=args.formal,

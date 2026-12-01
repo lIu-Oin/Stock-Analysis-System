@@ -49,7 +49,7 @@ un.bat --mode offline data conflicts daily 002938.SZ --adjust forward
 
 `prepare-research` 省略 `--end` 时选择范围内最近有发布证据的有效交易日。指定早于今天的 `--end` 时，默认采用该日北京时间日终。也可用 `--as-of` 指定可见时点。正式数据要求交易日历、证券状态、日 K 发布证据和所需的前复权序列一致性。仅有近一年日历时，五年窗口显示 `SOURCE_LIMITED`。技术数据排查可继续读旧行情，`technical-indicators --formal` 只输出通过门禁的指标。
 
-详见 [数据质量与时点口径](doc/database/data_quality.md)。
+详见 [数据质量与时点口径](doc/database/data_quality.md) 和 [量化分析与研判证据](doc/database/analysis_metrics.md)。
 
 ## 离线测试
 

@@ -5,7 +5,9 @@ from math import isfinite
 
 import pandas as pd
 
+from .evidence import encode_evidence
 from .models import DailyPrice, DataError
+from .quality import assess_calendar
 
 
 TECHNICAL_VERSION = "1.0.0"
@@ -34,7 +36,7 @@ def calculate(rows: list[dict]) -> list[dict]:
     return [{**row, **metric} for row, metric in zip(rows, metrics)]
 
 
-def _weekly(rows, start, end, calendar_verified):
+def _weekly(rows, start, end, calendar_verified, calendar_evidence=None):
     weeks = []
     excluded = []
     for (year, week), group in groupby(rows, lambda row: row["trade_date"].isocalendar()[:2]):
@@ -43,12 +45,18 @@ def _weekly(rows, start, end, calendar_verified):
         monday = date.fromisocalendar(year, week, 1)
         reasons = []
         verified_first_week = calendar_verified and start <= monday
-        if first is rows[0] and first["trade_date"] != monday and not verified_first_week:
-            reasons.append("首周样本未从周一开始，无法确认覆盖完整")
-        if end < monday + timedelta(days=4):
-            reasons.append("请求截止日早于本周周五")
-        elif last is rows[-1] and last["trade_date"].weekday() != 4 and not calendar_verified:
-            reasons.append("末周样本未到周五，无法确认覆盖完整")
+        friday = monday + timedelta(days=4)
+        if calendar_evidence is not None:
+            calendar = assess_calendar(monday, friday, calendar_evidence)
+            if start > monday or calendar["status"] != "COMPLETE" or any(day > end for day in calendar["days"]):
+                reasons.append("交易周边界、休市或剩余开放日未完成核验")
+        else:
+            if first is rows[0] and first["trade_date"] != monday and not verified_first_week:
+                reasons.append("首周样本未从周一开始，无法确认覆盖完整")
+            if end < friday:
+                reasons.append("请求截止日早于本周周五")
+            elif last is rows[-1] and last["trade_date"].weekday() != 4 and not calendar_verified:
+                reasons.append("末周样本未到周五，无法确认覆盖完整")
         if reasons:
             excluded.append({"week_start": monday, "reason": "；".join(reasons)})
             continue
@@ -178,7 +186,8 @@ def _monthly_coverage(expected, observed, start, end):
     return months
 
 
-def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None, load_error=None):
+def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None, load_error=None,
+                        display_start=None, calendar_evidence=None):
     """以同一窗口的前复权日K生成独立日线、周线指标。
 
     expected_dates 仅接收已经剔除停牌等无日K日期的预期证券日K日期。
@@ -188,7 +197,12 @@ def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None
     result = {
         "symbol": symbol, "source": source, "adjust": "forward",
         "calculation_version": TECHNICAL_VERSION, "calculation_version_date": TECHNICAL_VERSION_DATE,
-        "requested_start": start, "requested_end": end, "input_daily_count": len(rows),
+        "requested_start": display_start or start, "requested_end": end, "input_daily_count": len(rows),
+        "input_start": start, "input_hash": None,
+        "parameters": {"expma": EXPMA_PERIODS, "macd": (12, 26, 9), "kdj": (9, 3, 3),
+                       "rsi": RSI_PERIODS, "boll": (20, 2), "atr": 14, "volume_ma": VOLUME_PERIODS,
+                       "initialization": "首个收盘价初始化指数均线，按冻结输入起点递推",
+                       "precision": "float64，业务数值未按展示精度舍入"},
         "calendar_verified": False,
         "coverage": {"status": "UNKNOWN", "missing_dates": [], "unexpected_dates": [],
                      "last_expected_date": None, "monthly": []},
@@ -241,10 +255,16 @@ def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None
 
     weekly = []
     if error is None:
-        weekly, result["excluded_weeks"] = _weekly(rows, start, end, result["calendar_verified"])
+        result["input_hash"] = encode_evidence(rows)[0]
+        weekly, result["excluded_weeks"] = _weekly(rows, start, end, result["calendar_verified"], calendar_evidence)
     result["daily"] = _period(rows, error)
     weekly_error = error or (None if weekly else "无可用于计算的完整窗口周线")
     if any(not isfinite(bar["volume"]) or not isfinite(bar["turnover"]) for bar in weekly):
         weekly_error = "周线聚合失败：成交量或成交额超出数值范围"
     result["weekly"] = _period(weekly, weekly_error)
+    if display_start is not None:
+        for period in ("daily", "weekly"):
+            values = result[period]
+            values["rows"] = [row for row in values["rows"] if row["trade_date"] >= display_start]
+            values["displayed_count"] = len(values["rows"])
     return result
