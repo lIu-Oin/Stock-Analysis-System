@@ -9,12 +9,37 @@ permissions:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    env:
+      PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install -e .
+      - run: python -m pip install -c bin/constraints-windows.txt -e .
+      - run: python -m pip check
+      - run: python -m tabnanny src tests bin
+      - run: git diff --check HEAD^ HEAD
       - run: python -m unittest discover -s tests -v
-      - run: python -m compileall -q src tests
+      - run: python -m compileall -q src tests bin
+      - name: Windows offline entry points
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv --system-site-packages .venv
+          .\bin\run.bat --help
+          if ($LASTEXITCODE -ne 0) { throw "help failed" }
+          $fixture = Join-Path $env:RUNNER_TEMP "entry.duckdb"
+          .\bin\setup.bat --mode offline --db $fixture
+          if ($LASTEXITCODE -ne 0) { throw "offline setup failed" }
+          .\bin\run.bat --mode offline --db $fixture quote 002938.SZ
+          if ($LASTEXITCODE -ne 1) { throw "business failure exit code mismatch" }
+          .\bin\run.bat invalid-command
+          if ($LASTEXITCODE -ne 2) { throw "argument failure exit code mismatch" }

@@ -5,7 +5,6 @@ import json
 import msvcrt
 import os
 from pathlib import Path
-import shutil
 import stat
 import struct
 import runpy
@@ -26,6 +25,7 @@ STAMP = VENV / ".stock-analysis-environment.json"
 PROJECT = ROOT / "pyproject.toml"
 CONSTRAINTS = Path(__file__).with_name("constraints-windows.txt")
 SDK_COMMIT = runpy.run_path(str(ROOT / "src/stock_analysis/_sdk_version.py"))["SDK_COMMIT"]
+SDK_TOOLS = runpy.run_path(str(ROOT / "src/stock_analysis/sdk_archive.py"))
 SDK_NAME = f"Financial-API-{SDK_COMMIT}"
 SDK = ROOT / ".sdk-source" / SDK_NAME
 SDK_CLIENT = SDK / "python/toolkit/fuyao/scripts/fuyao_client.py"
@@ -80,7 +80,14 @@ def read_stamp():
 
 
 def ensure_sdk():
+    for part in (SDK_CLIENT, *(path for path in SDK_CLIENT.parents if path != ROOT and path.is_relative_to(ROOT))):
+        if os.path.lexists(part) and part.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise RuntimeError("同花顺 SDK 路径包含重解析点")
     if SDK_CLIENT.is_file() and (SDK / "python/pyproject.toml").is_file():
+        expected = os.getenv("STOCK_ANALYSIS_SDK_SHA256")
+        marker = SDK / ".archive-sha256"
+        if expected and (not marker.is_file() or marker.read_text(encoding="ascii").strip() != expected.lower()):
+            raise RuntimeError("现有同花顺 SDK 缺少匹配的压缩包摘要记录")
         return
     if SDK.exists():
         raise RuntimeError(f"同花顺 SDK 目录不完整，请移走该目录后重试：{SDK}")
@@ -90,12 +97,22 @@ def ensure_sdk():
     with tempfile.TemporaryDirectory(dir=SDK.parent) as folder:
         archive = Path(folder) / "sdk.zip"
         with urlopen(url, timeout=30) as response, archive.open("wb") as destination:
-            shutil.copyfileobj(response, destination)
+            remaining = 128 * 1024 * 1024
+            while chunk := response.read(1024 * 1024):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise RuntimeError("同花顺 SDK 压缩包超出下载上限")
+                destination.write(chunk)
+        digest = SDK_TOOLS["archive_sha256"](archive, os.getenv("STOCK_ANALYSIS_SDK_SHA256"))
         with ZipFile(archive) as source:
+            SDK_TOOLS["validate_members"](source, SDK_NAME, (
+                SDK_CLIENT.relative_to(SDK).as_posix(), "python/pyproject.toml",
+            ))
             source.extractall(folder)
         extracted = Path(folder) / SDK_NAME
         if not (extracted / SDK_CLIENT.relative_to(SDK)).is_file():
             raise RuntimeError(f"同花顺 SDK 压缩包缺少预期的客户端文件：{url}")
+        (extracted / ".archive-sha256").write_text(digest + "\n", encoding="ascii")
         extracted.rename(SDK)
 
 

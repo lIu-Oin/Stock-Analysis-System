@@ -8,8 +8,9 @@ from uuid import uuid4
 
 import duckdb
 
-from .archive import REPO, archive_report, archive_scope, history_refs, verify_archive
+from .archive import REPO, archive_report, archive_scope, history_refs, record_plan_evaluation, verify_archive
 from .evidence import encode_evidence
+from .evaluation import evaluate_plan
 from .migrations import schema_version
 from .models import MARKET_TZ, DataError, stock_code, validate_window
 from .plans import freeze_plan, verify_plan_touches
@@ -18,7 +19,7 @@ from .research import prepare_research
 
 WORKFLOW_VERSION = 1
 MAX_CORRECTIONS = 3
-ALLOWED_TYPES = {"stock_research", "stock_plan", "stock_report", "stock_plan_verification"}
+ALLOWED_TYPES = {"stock_research", "stock_plan", "stock_report", "stock_plan_verification", "stock_plan_evaluation"}
 PROTOCOL_FILES = ("AGENTS.md", "skill/研判执行原则 V3.0.md",
                   "skill/个股研判体系 V3.0.md", "skill/研判输出模版 V3.0.md")
 
@@ -82,7 +83,7 @@ def evidence(storage, task_id, kind="stock_research", version=None, data_date=No
         if expected and version is not None and version != expected:
             raise DataError("证据版本不属于此任务")
         selected = expected or version
-        day = data_date if kind == "stock_plan_verification" else task["data_date"]
+        day = data_date if kind in ("stock_plan_verification", "stock_plan_evaluation") else task["data_date"]
         if not day or not selected:
             raise DataError("没有可读取的日期或证据版本")
         record = storage._read_evidence(con, (kind, task["symbol"], task["source"], day, selected))
@@ -90,7 +91,7 @@ def evidence(storage, task_id, kind="stock_research", version=None, data_date=No
             raise DataError("未找到冻结证据")
         if kind == "stock_plan" and record["payload"]["input_version"] != task["input_version"]:
             raise DataError("预案版本不属于此研判输入")
-        if kind == "stock_plan_verification":
+        if kind in ("stock_plan_verification", "stock_plan_evaluation"):
             plan = storage._read_evidence(con, ("stock_plan", task["symbol"], task["source"],
                                                 task["data_date"], record["payload"]["plan_version"]))
             if not plan or plan["payload"]["input_version"] != task["input_version"]:
@@ -110,7 +111,8 @@ def _frozen_for_task(storage, task_id, symbol, source, kind="stock_research"):
         return storage._read_evidence(con, (kind, symbol, source, *saved[0])) if saved else None
 
 
-def start(service, symbol, first, end, as_of, *, history_root, revision=None, task_type="post_close"):
+def start(service, symbol, first, end, as_of, *, history_root, revision=None, task_type="post_close",
+          sector=None, benchmark=None):
     if task_type != "post_close":
         raise DataError("该类型缺正式模板，请依适用规范作为专项分析交付")
     symbol = stock_code(symbol)
@@ -123,6 +125,8 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
                   "type": task_type, "mode": service.mode, "policy_version": "3.0", "template_version": "3.0",
                   "start": first, "end": end, "as_of": as_of, "history_root": str(Path(history_root).absolute()),
                   "revision_reason": revision, "normative_refs": protocol_refs()}
+    if sector and benchmark:
+        definition.update(sector=sector, benchmark=benchmark)
     task_id, contents = encode_evidence(definition)
     storage = service.storage
     with storage._lock("workflow"):
@@ -145,8 +149,9 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
                 history = history_refs(storage, history_root, symbol, end, as_of)
                 _transition(storage, task_id, "SYNC_IF_NEEDED", details={"decision": "USE_POINT_IN_TIME_LOCAL"})
                 _transition(storage, task_id, "VALIDATE")
+                scope = {"sector": sector, "benchmark": benchmark} if sector and benchmark else {}
                 frozen = prepare_research(service, symbol, first, end, as_of=as_of, workflow_id=task_id,
-                                          historical_research=history)
+                                          historical_research=history, **scope)
             _transition(storage, task_id, "FREEZE_INPUT", input_version=frozen["data_version"],
                         data_date=frozen["data_date"])
             # A crash between pinning the evidence and the next stage can be replayed independently.
@@ -291,7 +296,7 @@ def register_commands(commands, parse_date):
     begin.add_argument("--history-root", default="doc/个股")
     begin.add_argument("--revision")
     begin.add_argument("--type", dest="task_type", default="post_close")
-    for action in ("status", "packet", "evidence", "freeze-plan", "verify-plan", "validate-report", "archive"):
+    for action in ("status", "packet", "evidence", "freeze-plan", "verify-plan", "evaluate-plan", "validate-report", "archive"):
         command = operations.add_parser(action)
         command.add_argument("task_id")
         if action == "evidence":
@@ -300,9 +305,12 @@ def register_commands(commands, parse_date):
             command.add_argument("--date", type=parse_date)
         if action == "freeze-plan":
             command.add_argument("--plan", required=True)
-        if action == "verify-plan":
+        if action in ("verify-plan", "evaluate-plan"):
             command.add_argument("--plan-version", required=True)
-            command.add_argument("--start", type=parse_date, required=True)
+            if action == "verify-plan":
+                command.add_argument("--start", type=parse_date, required=True)
+            else:
+                command.add_argument("--as-of", type=datetime.fromisoformat)
             command.add_argument("--end", type=parse_date, required=True)
         if action in ("validate-report", "archive"):
             command.add_argument("--markdown", required=action == "validate-report")
@@ -352,7 +360,7 @@ def _invalid_json_number(value):
     raise ValueError("non-finite JSON number")
 
 
-def dispatch(service, args):
+def dispatch(service, args, *, evaluation_windows=(1, 5, 10, 20)):
     storage, action = service.storage, args.workflow_action
     if action == "start":
         result = start(service, args.symbol, args.start, args.end, args.as_of,
@@ -368,6 +376,11 @@ def dispatch(service, args):
         return freeze_task_plan(storage, args.task_id, _read_json(args.plan)), 0
     if action == "verify-plan":
         return verify_task_plan(service, args.task_id, args.plan_version, args.start, args.end), 0
+    if action == "evaluate-plan":
+        plan = evidence(storage, args.task_id, "stock_plan", version=args.plan_version)
+        result = evaluate_plan(service, plan, args.end, evaluation_windows, as_of=args.as_of)
+        tracking = record_plan_evaluation(storage, status(storage, args.task_id), result)
+        return {**result, "tracking": tracking}, int(result["quality_status"] != "COMPLETE")
     markdown, manifest = _read_text(args.markdown), _read_json(args.manifest)
     if action == "validate-report":
         result = validate(storage, args.task_id, markdown, manifest, now=service.clock(),

@@ -289,3 +289,34 @@ def _tracking_summary(text, report):
     if SUMMARY_START in text or SUMMARY_END in text:
         raise DataError("档案摘要标记不完整")
     return text.rstrip() + "\n\n" + current + "\n"
+
+
+def record_plan_evaluation(storage, task, evaluation):
+    """Update only the companion tracking file for a plan linked to an archived report."""
+    archive = task.get("archive")
+    if not archive or archive["state"] != "COMPLETE":
+        return "NO_LINKED_ARCHIVE"
+    report = storage.read_evidence("stock_report", task["symbol"], task["source"],
+                                   task["data_date"], task["report_version"])
+    if not report or report["payload"]["plan_version"] != evaluation["payload"]["plan_version"]:
+        return "NO_LINKED_ARCHIVE"
+    root = Path(archive["archive_root"])
+    with MarketStorage(root / ".research_output")._lock("archive"):
+        item = verify_archive(archive, report)
+        tracking = Path(item["tracking_file"])
+        text = _bounded_bytes(tracking).decode("utf-8-sig")
+        identifier = evaluation["data_version"]
+        marker = f"[评价证据:{identifier}]"
+        if marker not in text:
+            summary = "、".join(f"{row['window']} 日 {row['status']}（样本 {row['sample_count']}）"
+                                for row in evaluation["payload"]["windows"])
+            line = f"- {evaluation['data_date']} {summary} {marker}\n"
+            if "\n## 预案评价\n" in text:
+                text = text.rstrip() + "\n" + line
+            else:
+                text = text.rstrip() + "\n\n## 预案评价\n\n" + line
+            _atomic_write(tracking, text.encode("utf-8"), replace=True)
+        if _bounded_bytes(tracking).decode("utf-8-sig").count(marker) != 1:
+            raise DataError("评价索引未通过核验")
+        verify_archive(archive, report)
+    return "UPDATED"

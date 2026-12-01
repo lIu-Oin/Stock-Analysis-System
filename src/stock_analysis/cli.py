@@ -15,6 +15,9 @@ from .collection import (
 )
 from .models import DataError, MarketError, iso_date
 from .config import MODES, Settings
+from .batch import plan_batch, run_batch
+from .operational_log import configure as configure_operation_log
+from .operations import backup_database, health_details, restore_drill, space_status
 from .repository import inspect_data
 from .providers.hithink import HiThinkProvider, SDK_COMMIT, SDK_ROOT
 from .queries import QUERIES, _index_code, query_params, register_queries
@@ -124,6 +127,22 @@ def _parser():
                                  help="获取交易所日历并核验本地日K覆盖；无法确认时停算")
         if name == "sync":
             command.add_argument("--refresh", action="store_true", help="刷新整个指定窗口")
+    batch = commands.add_parser("batch", help="关注列表预演、采集或研判")
+    batch.add_argument("--start", type=_parse_date, required=True)
+    batch.add_argument("--end", type=_parse_date, required=True)
+    batch.add_argument("--as-of", type=datetime.fromisoformat)
+    batch.add_argument("--endpoint", choices=ENDPOINTS, action="append", default=[])
+    batch.add_argument("--request-budget", type=int, default=60)
+    batch.add_argument("--dry-run", action="store_true")
+    batch.add_argument("--scheduled", action="store_true")
+    batch.add_argument("--collection-only", action="store_true")
+    batch.add_argument("--history-root", default="doc/个股")
+    backup = commands.add_parser("backup-db", help="一致性备份到一个新文件")
+    backup.add_argument("--to")
+    restore = commands.add_parser("restore-drill", help="核验备份并恢复到一个新文件")
+    restore.add_argument("backup")
+    restore.add_argument("--to")
+    commands.add_parser("disk-space", help="只读查询存储占用与空闲空间")
     register_workflow(commands, _parse_date)
     register_queries(commands, _parse_date)
     return parser
@@ -133,9 +152,17 @@ def _doctor(storage, provider):
     checks = {"python": {"ok": sys.version_info >= (3, 11), "version": platform.python_version()}}
     try:
         with storage.connect_read_only() as con:
-            checks["database"] = {"ok": True, "version": duckdb.__version__, **storage.status(con)}
+            checks["database"] = {"ok": True, "version": duckdb.__version__, **storage.status(con),
+                                  "health": health_details(storage, con)}
     except (MarketError, duckdb.Error, OSError) as exc:
         checks["database"] = {"ok": False, "error": str(exc) if isinstance(exc, MarketError) else type(exc).__name__}
+    checks["dependencies"] = {"ok": True, "versions": {}}
+    for package in ("duckdb", "pandas", "pytz"):
+        try:
+            checks["dependencies"]["versions"][package] = version(package)
+        except PackageNotFoundError:
+            checks["dependencies"]["ok"] = False
+            checks["dependencies"]["versions"][package] = None
     if provider is None:
         try:
             installed = version("marketdb")
@@ -175,6 +202,7 @@ def main(argv=None):
     exit_code = 0
     try:
         settings = Settings.load(args.config)
+        configure_operation_log(settings.log_level, settings.log_file)
         mode = args.mode or settings.mode
         storage = MarketStorage(args.db if args.db is not None else settings.database)
         online = getattr(args, "online", False)
@@ -186,7 +214,23 @@ def main(argv=None):
         provider = HiThinkProvider() if remote else None
         service = MarketService(storage, provider, mode=mode)
         if args.command == "workflow":
-            result, exit_code = dispatch_workflow(service, args)
+            result, exit_code = dispatch_workflow(service, args, evaluation_windows=settings.evaluation_windows)
+        elif args.command == "batch":
+            if args.dry_run:
+                result = plan_batch(service, settings.watchlist, args.start, args.end, args.endpoint,
+                                    budget=args.request_budget)
+            else:
+                result = run_batch(service, settings, args.start, args.end, args.endpoint,
+                                   budget=args.request_budget, scheduled=args.scheduled,
+                                   research=not args.collection_only, as_of=args.as_of,
+                                   history_root=args.history_root)
+                exit_code = int(result["status"] in ("PARTIAL", "CALENDAR_UNVERIFIED"))
+        elif args.command == "backup-db":
+            result = backup_database(storage, args.to)
+        elif args.command == "restore-drill":
+            result = restore_drill(args.backup, args.to)
+        elif args.command == "disk-space":
+            result = space_status(storage)
         elif args.command == "migrate-db":
             result = migrate_database(storage, backup=args.backup, authorized=args.allow_existing)
         elif args.command == "data":
@@ -217,7 +261,8 @@ def main(argv=None):
             result = {"path": str(storage.path), "initialized": True, "created": created,
                       "schema_version": version}
         elif args.command == "status":
-            result = service.status()
+            with storage.connect_read_only() as con:
+                result = {**storage.status(con), "health": health_details(storage, con)}
         elif args.command == "search":
             result = service.search(args.query, args.limit)
         elif args.command == "quote":

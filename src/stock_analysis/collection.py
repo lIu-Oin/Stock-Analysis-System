@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from .evidence import encode_evidence
 from .migrations import SCHEMA_VERSION, migrate, schema_version
+from .operational_log import request_event
 from .models import MARKET_TZ, DailyPrice, DataError, MarketError, stock_code, validate_prices, validate_window
 from .providers.raw_hithink import TransportError, classify, fetch_raw
 from .queries import _index_code
@@ -355,6 +356,7 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
         with storage.connect() as con, storage.transaction(con):
             _checkpoint(con, run_id, page_key, name, request, status, None, category, raw_id)
             _finish_attempt(con, attempt_id, status, diagnostics, raw_id)
+    request_event(run_id, name, symbol, status, diagnostics)
     return pending is None, category
 
 

@@ -1,6 +1,7 @@
 """固定版本的同花顺官方 SDK 适配器。"""
 
 import json
+import stat
 import sys
 from datetime import date, datetime, time, timezone
 from functools import cache
@@ -31,6 +32,11 @@ def _load_sdk():
     path = SDK_ROOT / "python/toolkit/fuyao/scripts/fuyao_client.py"
     name = "_stock_analysis_official_fuyao"
     try:
+        paths = (path, *(entry for entry in path.parents if entry.is_relative_to(SDK_ROOT.parent)))
+        for entry in paths:
+            details = entry.lstat()
+            if stat.S_ISLNK(details.st_mode) or getattr(details, "st_file_attributes", 0) & 0x400:
+                raise OSError("SDK path redirected")
         sdk_version = version("marketdb")
         spec = spec_from_file_location(name, path)
         module = module_from_spec(spec)

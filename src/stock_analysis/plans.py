@@ -3,6 +3,7 @@
 from datetime import date
 
 from .models import DataError, number
+from .evaluation import RULES
 
 
 def freeze_plan(storage, research, plan):
@@ -10,6 +11,17 @@ def freeze_plan(storage, research, plan):
                                    research["data_date"], research["data_version"])
     if source is None or source["quality_status"] not in ("A", "B"):
         raise DataError("冻结预案需要已保存且核心数据完整的 A 或 B 级研判输入")
+    rules = plan.get("evaluation_rules")
+    if rules is not None and (not isinstance(rules, dict) or any(RULES.get(key) != value
+                                                                 for key, value in rules.items())):
+        raise DataError("事前客观评价规则无效")
+    predictions = plan.get("evaluation_predictions")
+    labels = {"trend": ("up", "down", "flat"), "scenario": ("strong", "neutral", "weak")}
+    if predictions is not None and (not isinstance(predictions, dict) or
+            any(key not in (rules or {}) or
+                (type(value) is not bool if key == "risk" else value not in labels.get(key, ()))
+                for key, value in predictions.items())):
+        raise DataError("事前预测须有对应的客观规则及可比较值")
     for field in ("trend", "strong", "neutral", "weak", "invalidation", "risk_reward"):
         if not isinstance(plan.get(field), str) or not plan[field].strip():
             raise DataError(f"预案缺少必填字段 {field}")

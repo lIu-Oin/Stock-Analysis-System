@@ -20,3 +20,6 @@ sdk-source.zip
 *.duckdb.workflow.lock
 .research_output.archive.lock
 .research-*
+*.duckdb.batch.lock
+*.duckdb.backup.json
+stock-analysis.toml

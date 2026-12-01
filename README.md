@@ -57,6 +57,12 @@ un.bat --mode offline data conflicts daily 002938.SZ --adjust forward
 
 完整命令、事实清单和恢复流程见 [正式研判工作流](doc/database/research_workflow.md)。
 
+## 批量研究与运维
+
+配置关注列表后，可使用 `batch --dry-run` 检查任务范围、网络预算和授权。手动运行或由外部调度器调用既有入口，调度默认关闭。使用 `backup-db`、`restore-drill` 和 `disk-space` 做本地运维。默认备份位置为数据库旁的 `backups/`，恢复只写新文件。固定窗口的预案实际价位观察通过 `workflow evaluate-plan` 执行。
+
+见 [运行与恢复手册](doc/database/operations.md) 和 [变更记录](CHANGELOG.md)。
+
 ## 离线测试
 
 ```text

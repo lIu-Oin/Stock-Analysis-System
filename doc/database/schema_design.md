@@ -40,3 +40,5 @@ V4 新增 `collection_task_definitions` 与 `collection_attempts`。任务定义
 [逐路径能力矩阵](api_capability_matrix.md)
 
 V5 研判任务与归档索引见 [正式研判工作流](research_workflow.md)。
+
+S6 在 V5 上复用证据表保存 watchlist_result 和 stock_plan_evaluation。运维与备份校验见 [运行与恢复手册](operations.md)。

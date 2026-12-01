@@ -240,8 +240,8 @@ class MarketService:
         expected = set(quality["expected_dates"])
         return [row for row in bars if row["trade_date"] in expected]
 
-    def plan_price_comparability(self, symbol, base_date, end):
-        as_of = self.clock()
+    def plan_price_comparability(self, symbol, base_date, end, *, as_of=None):
+        as_of = as_of or self.clock()
         with self.storage.connect_read_only() as con, self.storage.transaction(con):
             pages = observations(self.storage, con, "corporate-actions", symbol, self.source, as_of=as_of)
             for page in pages:
