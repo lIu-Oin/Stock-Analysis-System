@@ -8,6 +8,10 @@ from uuid import UUID
 
 import duckdb
 
+from .collection import (
+    ENDPOINTS, collect_stock, collection_status, five_year_start, migrate_database,
+    read_collected, read_raw_response,
+)
 from .models import MarketError, iso_date
 from .providers.hithink import HiThinkProvider
 from .queries import QUERIES, _index_code, query_params, register_queries
@@ -31,6 +35,26 @@ def _parser():
     commands.add_parser("init", help="初始化数据库")
     commands.add_parser("doctor", help="检查运行环境、SDK、数据库和真实鉴权")
     commands.add_parser("status", help="查看数据库状态")
+    commands.add_parser("migrate-db", help="升级已备份的 DuckDB，请显式指定 --db")
+    collect = commands.add_parser("collect-stock", help="采集单股数据并保存 API 原文和规范化记录")
+    collect.add_argument("symbol")
+    collect.add_argument("--start", type=_parse_date)
+    collect.add_argument("--end", type=_parse_date, required=True)
+    collect.add_argument("--endpoint", choices=ENDPOINTS, action="append", required=True)
+    collect.add_argument("--index", action="append", default=[], help="显式指定关联板块或指数，最多五个")
+    collect.add_argument("--news-pages", type=int, default=20, help="个股新闻每次最多请求 1 至 20 页")
+    collect.add_argument("--resume", type=UUID)
+    collection = commands.add_parser("collection-status", help="回读采集任务和页面检查点")
+    collection.add_argument("run_id", type=UUID)
+    collected = commands.add_parser("collected-data", help="从 DuckDB 回读规范化采集记录")
+    collected.add_argument("endpoint", choices=ENDPOINTS)
+    collected.add_argument("symbol")
+    collected.add_argument("--start", type=_parse_date)
+    collected.add_argument("--end", type=_parse_date)
+    collected.add_argument("--adjust", choices=("none", "forward"))
+    collected.add_argument("--limit", type=int, default=50)
+    raw_response = commands.add_parser("collection-raw", help="凭原文 ID 回读采集响应")
+    raw_response.add_argument("raw_id", type=UUID)
     search = commands.add_parser("search", help="远程搜索股票")
     search.add_argument("query")
     search.add_argument("--limit", type=int, default=10)
@@ -113,7 +137,26 @@ def main(argv=None):
     service = MarketService(storage, provider)
     exit_code = 0
     try:
-        if args.command == "doctor":
+        if args.command == "migrate-db":
+            if args.db == "data/market.duckdb":
+                raise MarketError("迁移请显式指定已备份的数据库路径")
+            result = migrate_database(storage)
+        elif args.command == "collect-stock":
+            if args.db == "data/market.duckdb":
+                raise MarketError("采集请显式指定已完成迁移的数据库路径")
+            result = collect_stock(storage, args.symbol, args.start or five_year_start(args.end),
+                                   args.end, args.endpoint, indices=args.index, news_pages=args.news_pages,
+                                   run_id=args.resume)
+            exit_code = int(result["status"] != "COMPLETE_REQUESTS")
+        elif args.command == "collection-status":
+            with storage.connect_read_only() as con:
+                result = collection_status(storage, con, args.run_id)
+        elif args.command == "collected-data":
+            result = read_collected(storage, args.endpoint, args.symbol, limit=args.limit,
+                                    adjustment=args.adjust, start=args.start, end=args.end)
+        elif args.command == "collection-raw":
+            result = read_raw_response(storage, args.raw_id)
+        elif args.command == "doctor":
             result = _doctor(storage, provider)
             exit_code = int(any(not check["ok"] for check in result.values()))
         elif args.command == "init":

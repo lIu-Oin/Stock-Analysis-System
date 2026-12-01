@@ -6,7 +6,7 @@ from pathlib import Path
 import duckdb
 
 from .evidence import encode_evidence
-from .migrations import SCHEMA_VERSION, migrate
+from .migrations import migrate
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock_info (
     symbol VARCHAR NOT NULL, name VARCHAR NOT NULL, source VARCHAR NOT NULL,
@@ -51,17 +51,40 @@ class MarketStorage:
                 connection.execute(SCHEMA)
             yield connection
 
+    @contextmanager
+    def connect_read_only(self):
+        with duckdb.connect(str(self.path), read_only=True) as connection:
+            yield connection
+
+    @contextmanager
+    def collection_lock(self):
+        """Serialize migration and collection across CLI processes."""
+        import os
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_name(self.path.name + ".collection.lock").open("a+b") as lock:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                from fcntl import LOCK_EX, LOCK_NB, flock
+
+                flock(lock.fileno(), LOCK_EX | LOCK_NB)
+            yield
+
     def freeze_evidence(self, kind, symbol, source, data_date, quality_status, payload):
         data_version, content = encode_evidence(payload)
         with self.connect() as con, self.transaction(con):
             # Initialize the additive schema only on the evidence workflow.
-            migrate(con)
+            migrate(con, target=1)
             key = (kind, symbol, source, data_date, data_version)
             con.execute("""
                 INSERT INTO research_evidence (kind, symbol, source, data_date,
                     data_version, schema_version, quality_status, payload)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
-            """, (*key, SCHEMA_VERSION, quality_status, content))
+            """, (*key, 1, quality_status, content))
             return self._read_evidence(con, key)
 
     def read_evidence(self, kind, symbol, source, data_date, data_version):
@@ -106,7 +129,7 @@ class MarketStorage:
     def save_stocks(connection, stocks):
         if stocks:
             connection.executemany("""
-                INSERT INTO stock_info VALUES (?, ?, ?, ?)
+                INSERT INTO stock_info (symbol, name, source, updated_at) VALUES (?, ?, ?, ?)
                 ON CONFLICT (symbol, source) DO UPDATE SET
                     name = excluded.name, updated_at = excluded.updated_at
             """, [astuple(stock) for stock in stocks])
@@ -126,7 +149,9 @@ class MarketStorage:
     def save_daily(connection, bars):
         if bars:
             connection.executemany("""
-                INSERT INTO daily_prices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO daily_prices (symbol, trade_date, trade_time, adjust, open, high, low, close,
+                    volume, turnover, currency, source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (symbol, trade_date, adjust, source) DO UPDATE SET
                     trade_time = excluded.trade_time, open = excluded.open, high = excluded.high,
                     low = excluded.low, close = excluded.close, volume = excluded.volume,
