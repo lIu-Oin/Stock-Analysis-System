@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from .models import DataError
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 API_SCHEMA = """
 CREATE TABLE api_sync_runs (
@@ -104,6 +104,27 @@ CREATE TABLE collection_attempts (
 """
 
 
+WORKFLOW_SCHEMA = """
+CREATE TABLE research_workflow_tasks (
+    task_id VARCHAR PRIMARY KEY, definition JSON NOT NULL, symbol VARCHAR NOT NULL,
+    source VARCHAR NOT NULL, state VARCHAR NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    input_version VARCHAR, data_date DATE, report_version VARCHAR, last_error VARCHAR
+);
+CREATE TABLE research_workflow_events (
+    event_id UUID PRIMARY KEY, task_id VARCHAR NOT NULL, state VARCHAR NOT NULL,
+    details JSON, recorded_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE report_archives (
+    report_version VARCHAR PRIMARY KEY, task_id VARCHAR NOT NULL, symbol VARCHAR NOT NULL,
+    source VARCHAR NOT NULL, data_date DATE NOT NULL, archive_root VARCHAR NOT NULL,
+    report_path VARCHAR NOT NULL, tracking_path VARCHAR NOT NULL, markdown_hash VARCHAR NOT NULL,
+    visibility VARCHAR NOT NULL, state VARCHAR NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (archive_root, report_path)
+);
+"""
+
+
 def schema_version(connection):
     tables = {name for name, in connection.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
@@ -162,6 +183,12 @@ def schema_version(connection):
         if (history[3].get("migration_name") != "collection_tasks" or
                 history[3].get("checksum") != sha256(TASK_SCHEMA.encode("utf-8")).hexdigest()):
             raise DataError("数据库 V4 迁移校验值不匹配")
+    if versions[-1] >= 5:
+        if not {"research_workflow_tasks", "research_workflow_events", "report_archives"} <= tables:
+            raise DataError("数据库缺少 V5 研判和归档表")
+        if (history[4].get("migration_name") != "research_workflow" or
+                history[4].get("checksum") != sha256(WORKFLOW_SCHEMA.encode("utf-8")).hexdigest()):
+            raise DataError("数据库 V5 迁移校验值不匹配")
     return versions[-1]
 
 
@@ -215,4 +242,11 @@ def migrate(connection, target=SCHEMA_VERSION):
             INSERT INTO market_schema_version(version, migration_name, checksum)
             VALUES (4, 'collection_tasks', ?)
         """, (sha256(TASK_SCHEMA.encode("utf-8")).hexdigest(),))
+        version = 4
+    if version == 4 and target >= 5:
+        connection.execute(WORKFLOW_SCHEMA)
+        connection.execute("""
+            INSERT INTO market_schema_version(version, migration_name, checksum)
+            VALUES (5, 'research_workflow', ?)
+        """, (sha256(WORKFLOW_SCHEMA.encode("utf-8")).hexdigest(),))
     schema_version(connection)

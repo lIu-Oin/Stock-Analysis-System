@@ -22,6 +22,7 @@ from .research import prepare_research
 from .sectors import prepare_sector
 from .services import MarketService
 from .storage import MarketStorage
+from .workflow import dispatch as dispatch_workflow, register_commands as register_workflow
 
 
 def _parse_date(value):
@@ -123,6 +124,7 @@ def _parser():
                                  help="获取交易所日历并核验本地日K覆盖；无法确认时停算")
         if name == "sync":
             command.add_argument("--refresh", action="store_true", help="刷新整个指定窗口")
+    register_workflow(commands, _parse_date)
     register_queries(commands, _parse_date)
     return parser
 
@@ -183,7 +185,9 @@ def main(argv=None):
         ) or online or getattr(args, "verify_calendar", False))
         provider = HiThinkProvider() if remote else None
         service = MarketService(storage, provider, mode=mode)
-        if args.command == "migrate-db":
+        if args.command == "workflow":
+            result, exit_code = dispatch_workflow(service, args)
+        elif args.command == "migrate-db":
             result = migrate_database(storage, backup=args.backup, authorized=args.allow_existing)
         elif args.command == "data":
             result = inspect_data(

@@ -72,7 +72,7 @@ def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
 
 
 def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
-                     sector=None, benchmark=None):
+                     sector=None, benchmark=None, workflow_id=None, historical_research=None):
     symbol = stock_code(symbol)
     now = service.clock()
     if as_of is not None and (as_of.utcoffset() is None or as_of > now):
@@ -169,5 +169,7 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
                "target_coverage": target, "history_coverage": history,
                "data_quality": quality, "sync_errors": sync_errors,
                "analysis_version": ANALYSIS_VERSION, "analysis_modules": analytics}
+    if workflow_id is not None:
+        payload.update(workflow_id=workflow_id, historical_research=historical_research)
     return service.storage.freeze_evidence("stock_research", symbol, service.source, end,
                                            quality["grade"], payload)

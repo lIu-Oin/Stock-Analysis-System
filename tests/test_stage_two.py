@@ -300,7 +300,7 @@ class StageTwoTests(unittest.TestCase):
             with self.assertRaises(duckdb.Error):
                 migrate_database(self.storage, **plan)
         self.assertEqual(self.storage.path.read_bytes(), backup.read_bytes())
-        self.assertEqual([row["version"] for row in migrate_database(self.storage, **plan)], [1, 2, 3, 4])
+        self.assertEqual([row["version"] for row in migrate_database(self.storage, **plan)], [1, 2, 3, 4, 5])
         with self.storage.connect_read_only() as con:
             self.assertEqual(con.execute("SELECT name FROM stock_info").fetchall(), [("fixture",)])
         self.assertEqual(MarketStorage(backup).initialize(), (False, 2))

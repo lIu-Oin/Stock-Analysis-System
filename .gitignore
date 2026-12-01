@@ -17,3 +17,6 @@ __pycache__/
 *.duckdb.sync.lock
 *.tmp
 sdk-source.zip
+*.duckdb.workflow.lock
+.research_output.archive.lock
+.research-*

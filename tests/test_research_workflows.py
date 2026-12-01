@@ -36,7 +36,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertNotEqual(first["data_version"], revised["data_version"])
         self.assertEqual(self.storage.read_evidence(*args[:-1], first["data_version"]), first)
         with self.storage.connect() as con:
-            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,), (2,), (3,), (4,)])
+            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,), (2,), (3,), (4,), (5,)])
             self.assertEqual(con.execute("SELECT count(*) FROM stock_info").fetchone(), (1,))
 
     def test_research_preserves_core_evidence_when_history_incomplete(self):

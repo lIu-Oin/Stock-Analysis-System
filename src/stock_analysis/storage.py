@@ -237,6 +237,8 @@ class MarketStorage:
                            "daily_release_evidence", "api_record_observations", "corporate_action_coverage"))
         if version >= 4:
             tables.extend(("collection_task_definitions", "collection_attempts"))
+        if version >= 5:
+            tables.extend(("research_workflow_tasks", "research_workflow_events", "report_archives"))
         counts = {name: connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
                   for name in tables}
         return {

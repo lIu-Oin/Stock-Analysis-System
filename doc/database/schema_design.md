@@ -9,7 +9,7 @@
 | `api_raw_responses` | 原始信封、脱敏请求、状态码、采集时点和原文 SHA-256 |
 | `api_normalized_records` | 按来源、端点、股票、业务键与内容哈希保存规范化版本 |
 
-关闭数据库写入进程后备份文件，在副本上运行迁移。检查版本号、旧表关键查询及数据行数，再重复运行迁移。迁移自身有事务边界。部署失败时保留故障副本，并用已验收的备份恢复。当前命令均按解析后的数据库路径工作，已有数据库只能显式迁移。新库通过 init 直接初始化至 V4。
+关闭数据库写入进程后备份文件，在副本上运行迁移。检查版本号、旧表关键查询及数据行数，再重复运行迁移。迁移自身有事务边界。部署失败时保留故障副本，并用已验收的备份恢复。当前命令均按解析后的数据库路径工作，已有数据库只能显式迁移。新库通过 init 直接初始化至 V5。
 
 ```powershell
 .\bin\run.bat --db data/dev_acceptance/persistence-v2.duckdb migrate-db --allow-existing --backup data/dev_acceptance/persistence-v2-backup.duckdb
@@ -38,3 +38,5 @@ V4 新增 `collection_task_definitions` 与 `collection_attempts`。任务定义
 不复权优先复用已核验前缀，再请求新增日期尾段。前复权仍按单次完整窗口获取，新的公司行动证据使旧窗口停止复用。按 `--refresh` 可显式刷新所选窗口。日历和相关同一指数可跨证券共享，快照严格按其真实时点和有效期判断。年度三表支持 `--statement-period annual`。
 
 [逐路径能力矩阵](api_capability_matrix.md)
+
+V5 研判任务与归档索引见 [正式研判工作流](research_workflow.md)。
