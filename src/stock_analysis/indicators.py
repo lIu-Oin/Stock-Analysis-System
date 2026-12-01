@@ -1,3 +1,4 @@
+from calendar import monthrange
 from datetime import date, datetime, timedelta
 from itertools import groupby
 from math import isfinite
@@ -165,6 +166,18 @@ def _period(rows, reason):
     return result
 
 
+def _monthly_coverage(expected, observed, start, end):
+    months = []
+    for (year, month), group in groupby(sorted(expected), lambda day: (day.year, day.month)):
+        dates = list(group)
+        missing = [day for day in dates if day not in observed]
+        full_window = start <= date(year, month, 1) and end >= date(year, month, monthrange(year, month)[1])
+        months.append({"month": f"{year:04d}-{month:02d}",
+                       "status": "COMPLETE" if full_window and not missing else "UNKNOWN",
+                       "full_calendar_month": full_window, "missing_dates": missing})
+    return months
+
+
 def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None, load_error=None):
     """以同一窗口的前复权日K生成独立日线、周线指标。
 
@@ -177,6 +190,8 @@ def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None
         "calculation_version": TECHNICAL_VERSION, "calculation_version_date": TECHNICAL_VERSION_DATE,
         "requested_start": start, "requested_end": end, "input_daily_count": len(rows),
         "calendar_verified": False,
+        "coverage": {"status": "UNKNOWN", "missing_dates": [], "unexpected_dates": [],
+                     "last_expected_date": None, "monthly": []},
         "excluded_weeks": [],
     }
     error = load_error
@@ -204,16 +219,24 @@ def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None
                 error = f"日K异常（{day}）：{detail}"
                 break
             previous = day
-    if error is None and expected_dates is not None:
+    if load_error is None and expected_dates is not None:
         expected = {day for day in expected_dates if start <= day <= end}
-        observed = {row["trade_date"] for row in rows}
-        if expected == observed:
+        result["coverage"]["last_expected_date"] = max(expected, default=None)
+        observed = {row.get("trade_date") for row in rows if type(row.get("trade_date")) is date}
+        missing, unexpected = sorted(expected - observed), sorted(observed - expected)
+        result["coverage"]["missing_dates"] = missing
+        result["coverage"]["unexpected_dates"] = unexpected
+        if error is None and not unexpected:
+            result["coverage"]["monthly"] = _monthly_coverage(expected, observed, start, end)
+        if error is None and not missing and not unexpected:
             result["calendar_verified"] = True
-        else:
-            missing, unexpected = sorted(expected - observed), sorted(observed - expected)
+            result["coverage"]["status"] = "COMPLETE"
+        elif missing or unexpected:
             differences = [f"{label} {len(days)} 根（首日 {days[0]}）"
                            for label, days in (("缺少", missing), ("额外", unexpected)) if days]
-            error = "日K与预期证券交易日不符：" + "，".join(differences)
+            coverage_error = "日K与预期证券交易日不符：" + "，".join(differences)
+            error = f"{error}。{coverage_error}" if error else coverage_error
+    result["coverage"]["reason"] = error
 
     weekly = []
     if error is None:

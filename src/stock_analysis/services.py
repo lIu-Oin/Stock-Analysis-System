@@ -26,6 +26,14 @@ def _request_windows(days, needed):
         yield first, last
 
 
+def _trade_dates(provider, start, end):
+    days = provider.get_trade_calendar(start, end)
+    if any(type(day) is not date or not start <= day <= end or day.weekday() >= 5
+           for day in days):
+        raise DataError("数据源交易日历含有无效日期")
+    return sorted(set(days))
+
+
 class MarketService:
     def __init__(self, storage: MarketStorage, provider: MarketDataProvider | None = None,
                  source: str = "hithink"):
@@ -83,17 +91,15 @@ class MarketService:
                                 refresh_end = max(effective_end, latest)
                         if (refresh_end - refresh_start).days > 3650:
                             raise DataError("单次同步的日历窗口最多 3650 天")
-                        days = sorted(set(provider.get_trade_calendar(refresh_start, refresh_end)))
-                        if any(not refresh_start <= day <= refresh_end or day.weekday() >= 5 for day in days):
-                            raise DataError("数据源交易日历含有无效日期")
-                        available, checked = self.storage.coverage(
+                        days = _trade_dates(provider, refresh_start, refresh_end)
+                        available, _ = self.storage.coverage(
                             con, symbol, self.source, adjust, refresh_start, refresh_end,
                             started - timedelta(days=7),
                         )
                         if available.difference(days):
                             raise DataError("交易日历遗漏了已有日K，已保留原数据")
                         refresh_all = refresh or adjust == "forward"
-                        needed = set(days) if refresh_all else set(days) - available - checked
+                        needed = set(days) if refresh_all else set(days) - available
                         windows = list(_request_windows(days, needed))
                         for first, last in windows:
                             for bar in provider.get_daily(symbol, first, last, adjust):
@@ -132,13 +138,37 @@ class MarketService:
     def daily(self, symbol: str, start: date, end: date, adjust: Adjustment = "none"):
         return self._daily(symbol, start, end, adjust)
 
-    def indicators(self, symbol: str, start: date, end: date, adjust: Adjustment = "none"):
+    def closed_trade_dates(self, start: date, end: date):
+        validate_window(start, end)
+        today = datetime.now(MARKET_TZ).date()
+        if end > today:
+            raise DataError("校验截止日期不能晚于北京时间今天")
+        dates = _trade_dates(self._remote(), start, end)
+        if end == today and end in dates:
+            raise DataError("当前交易日的正式日K发布状态尚未确认")
+        return dates
+
+    def verified_daily(self, symbol: str, start: date, end: date, adjust: Adjustment = "none"):
+        dates = self.closed_trade_dates(start, end)
+        bars = self.daily(symbol, start, end, adjust)
+        if not dates or [bar["trade_date"] for bar in bars] != dates:
+            raise DataError("本地日K与预期交易日不一致，无法验证")
+        return bars
+
+    def indicators(self, symbol: str, start: date, end: date, adjust: Adjustment = "none",
+                   *, verify_calendar=False):
+        rows = self._daily(symbol, start, end, adjust, lookback=59)
+        if verify_calendar:
+            dates = self.closed_trade_dates(min(start, rows[0]["trade_date"]) if rows else start, end)
+            if not dates or [row["trade_date"] for row in rows] != dates:
+                raise DataError("日K或预热窗口与预期交易日不一致，无法计算指标")
         return [
-            row for row in calculate(self._daily(symbol, start, end, adjust, lookback=59))
+            row for row in calculate(rows)
             if row["trade_date"] >= start
         ]
 
-    def technical_indicators(self, symbol: str, start: date, end: date, *, expected_dates=None):
+    def technical_indicators(self, symbol: str, start: date, end: date, *,
+                             expected_dates=None, verify_calendar=False):
         """读取一次本地前复权行情，返回研判使用的日线和周线指标。"""
         symbol = stock_code(symbol)
         validate_window(start, end)
@@ -148,6 +178,11 @@ class MarketService:
         except (duckdb.Error, OSError) as exc:
             rows = []
             load_error = f"读取前复权日K失败（{type(exc).__name__}）"
+        if verify_calendar and load_error is None:
+            try:
+                expected_dates = self.closed_trade_dates(start, end)
+            except MarketError as exc:
+                load_error = f"无法完成交易日校验：{exc}"
         return calculate_technical(rows, symbol=symbol, source=self.source, start=start, end=end,
                                    expected_dates=expected_dates, load_error=load_error)
 

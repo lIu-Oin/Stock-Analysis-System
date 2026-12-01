@@ -68,6 +68,8 @@ class HiThinkProvider:
         if name in CLIENT_ONLY_QUERIES:
             raise ProviderError(f"同花顺{label}为 AI 客户端专用，普通 REST API 不可调用")
         request = params.copy()
+        if name == "index-daily":
+            request.setdefault("interval", "1d")
         if "start" in request:
             start, end = request["start"], request["end"]
             validate_window(start, end)

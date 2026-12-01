@@ -3,11 +3,12 @@ import json
 import re
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from statistics import fmean, pstdev
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import duckdb
 
@@ -280,6 +281,55 @@ class TechnicalIndicatorTests(unittest.TestCase):
         self.assertIn("ma60", legacy)
         self.assertIn("avg_volume_21", legacy)
         self.assertNotIn("values", legacy)
+
+    def test_cli_calendar_verification_blocks_unknown_missing_bar(self):
+        bars = make_bars(10)
+        self.save(bars[:4] + bars[5:])
+        provider = Mock(source="hithink")
+        provider.get_trade_calendar.return_value = [bar.trade_date for bar in bars]
+        end = bars[-1].trade_date
+        args = ["--db", str(self.storage.path), "technical-indicators", SYMBOL,
+                "--start", START.isoformat(), "--end", end.isoformat(), "--verify-calendar"]
+        with patch("stock_analysis.cli.HiThinkProvider", return_value=provider):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(args), 1)
+            result = json.loads(output.getvalue())
+            self.assertFalse(result["calendar_verified"])
+            self.assertEqual(result["daily"]["rows"], [])
+            self.assertIn(bars[4].trade_date.isoformat(), result["daily"]["reason"])
+
+            self.save([bars[4]])
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main(args), 0)
+            self.assertTrue(json.loads(output.getvalue())["calendar_verified"])
+
+    def test_monthly_coverage_distinguishes_full_and_partial_windows(self):
+        bars = make_bars(30)
+        self.save(bars)
+        start = date(2025, 1, 1)
+        end = bars[-1].trade_date
+        result = self.service.technical_indicators(
+            SYMBOL, start, end, expected_dates=[bar.trade_date for bar in bars],
+        )
+        january, february = result["coverage"]["monthly"]
+        self.assertEqual((january["month"], january["status"]), ("2025-01", "COMPLETE"))
+        self.assertEqual((february["month"], february["status"]), ("2025-02", "UNKNOWN"))
+
+    def test_sync_retries_dates_with_no_previous_bar(self):
+        bars = [replace(bar, adjust="none") for bar in make_bars(2)]
+        provider = Mock(source="hithink")
+        provider.get_trade_calendar.return_value = [bar.trade_date for bar in bars]
+        provider.get_daily.side_effect = [[bars[0]], [bars[1]]]
+        service = MarketService(self.storage, provider)
+        end = bars[1].trade_date
+        first = service.sync(SYMBOL, START, end)
+        self.assertEqual(first["no_bar_dates"], [end])
+        second = service.sync(SYMBOL, START, end)
+        self.assertEqual(second["requested_windows"], [(end, end)])
+        self.assertEqual(second["no_bar_dates"], [])
+        self.assertEqual(len(service.daily(SYMBOL, START, end)), 2)
 
     def test_cli_reads_synthetic_daily_and_weekly_indicators(self):
         bars = make_bars(540)

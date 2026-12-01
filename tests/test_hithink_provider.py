@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from unittest.mock import Mock, patch
 
 from stock_analysis.models import ProviderError
@@ -42,6 +43,15 @@ class HiThinkProviderTests(unittest.TestCase):
                 HiThinkProvider().query("market-quotes", {})
         self.assertNotIn("private credential path", str(error.exception))
         sdk._get.assert_not_called()
+
+    def test_index_daily_sends_explicit_interval(self):
+        sdk = Mock()
+        sdk.resolve_api_key.return_value = "test-only-placeholder"
+        sdk._get.return_value = {"item": []}
+        day = date(2025, 1, 6)
+        with patch("stock_analysis.providers.hithink._load_sdk", return_value=(sdk, "test")):
+            HiThinkProvider().query("index-daily", {"thscode": "000001.SH", "start": day, "end": day})
+        self.assertEqual(sdk._get.call_args.args[1]["interval"], "1d")
 
     def test_business_permission_error_is_categorized_and_redacted(self):
         sdk = Mock(FuyaoApiError=FakeApiError)

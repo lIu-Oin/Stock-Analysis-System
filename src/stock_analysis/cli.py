@@ -10,7 +10,9 @@ import duckdb
 
 from .models import MarketError, iso_date
 from .providers.hithink import HiThinkProvider
-from .queries import QUERIES, query_params, register_queries
+from .queries import QUERIES, _index_code, query_params, register_queries
+from .research import prepare_research
+from .sectors import prepare_sector
 from .services import MarketService
 from .storage import MarketStorage
 
@@ -34,6 +36,16 @@ def _parser():
     search.add_argument("--limit", type=int, default=10)
     quote = commands.add_parser("quote", help="获取并保存最新行情快照")
     quote.add_argument("symbol")
+    research = commands.add_parser("prepare-research", help="核验并冻结个股研判输入")
+    research.add_argument("symbol")
+    research.add_argument("--start", type=_parse_date, required=True)
+    research.add_argument("--end", type=_parse_date, required=True)
+    research.add_argument("--sync", action="store_true", help="按本次范围同步目标日行情和前复权历史")
+    sector = commands.add_parser("prepare-sector", help="比较板块与基准，并按本地成分股表现排序")
+    sector.add_argument("sector", type=_index_code)
+    sector.add_argument("benchmark", type=_index_code)
+    sector.add_argument("--start", type=_parse_date, required=True)
+    sector.add_argument("--end", type=_parse_date, required=True)
     for name, help_text in (
         ("sync", "同步单股历史日K"),
         ("daily", "查询本地日K"),
@@ -48,6 +60,9 @@ def _parser():
             command.add_argument("--adjust", choices=("none", "forward"), default="none")
         else:
             command.add_argument("--latest", action="store_true", help="每个周期仅返回最近两根K的指标")
+        if name in ("indicators", "technical-indicators"):
+            command.add_argument("--verify-calendar", action="store_true",
+                                 help="获取交易所日历并核验本地日K覆盖；无法确认时停算")
         if name == "sync":
             command.add_argument("--refresh", action="store_true", help="刷新整个指定窗口")
     register_queries(commands, _parse_date)
@@ -90,7 +105,10 @@ def main(argv=None):
             stream.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
     storage = MarketStorage(args.db)
-    remote = args.command in QUERIES or args.command in ("doctor", "search", "quote", "sync")
+    remote = args.command in QUERIES or args.command in (
+        "doctor", "search", "quote", "sync", "prepare-research", "prepare-sector",
+    )
+    remote = remote or getattr(args, "verify_calendar", False)
     provider = HiThinkProvider() if remote else None
     service = MarketService(storage, provider)
     exit_code = 0
@@ -107,8 +125,17 @@ def main(argv=None):
             result = service.search(args.query, args.limit)
         elif args.command == "quote":
             result = service.quote(args.symbol)
+        elif args.command == "prepare-research":
+            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync)
+            exit_code = int(result["quality_status"] == "D")
+        elif args.command == "prepare-sector":
+            result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end)
         elif args.command == "technical-indicators":
-            result = service.technical_indicators(args.symbol, args.start, args.end)
+            result = service.technical_indicators(
+                args.symbol, args.start, args.end, verify_calendar=args.verify_calendar,
+            )
+            if args.verify_calendar and not result["calendar_verified"]:
+                exit_code = 1
             if args.latest:
                 for period in ("daily", "weekly"):
                     result[period]["rows"] = result[period]["rows"][-2:]
@@ -117,6 +144,8 @@ def main(argv=None):
         else:
             operation = getattr(service, args.command)
             params = {"refresh": args.refresh} if args.command == "sync" else {}
+            if args.command == "indicators":
+                params["verify_calendar"] = args.verify_calendar
             result = operation(args.symbol, args.start, args.end, args.adjust, **params)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, default=_json_default))
     except MarketError as exc:

@@ -1,9 +1,12 @@
+import json
 from contextlib import contextmanager
 from dataclasses import astuple
 from pathlib import Path
 
 import duckdb
 
+from .evidence import encode_evidence
+from .migrations import SCHEMA_VERSION, migrate
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock_info (
     symbol VARCHAR NOT NULL, name VARCHAR NOT NULL, source VARCHAR NOT NULL,
@@ -47,6 +50,40 @@ class MarketStorage:
                 connection.execute("SET TimeZone = 'UTC'")
                 connection.execute(SCHEMA)
             yield connection
+
+    def freeze_evidence(self, kind, symbol, source, data_date, quality_status, payload):
+        data_version, content = encode_evidence(payload)
+        with self.connect() as con, self.transaction(con):
+            # Initialize the additive schema only on the evidence workflow.
+            migrate(con)
+            key = (kind, symbol, source, data_date, data_version)
+            con.execute("""
+                INSERT INTO research_evidence (kind, symbol, source, data_date,
+                    data_version, schema_version, quality_status, payload)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
+            """, (*key, SCHEMA_VERSION, quality_status, content))
+            return self._read_evidence(con, key)
+
+    def read_evidence(self, kind, symbol, source, data_date, data_version):
+        with self.connect() as con, self.transaction(con):
+            exists, = con.execute("""
+                SELECT count(*) FROM information_schema.tables
+                WHERE table_schema = 'main' AND table_name = 'research_evidence'
+            """).fetchone()
+            if not exists:
+                return None
+            return self._read_evidence(con, (kind, symbol, source, data_date, data_version))
+
+    def _read_evidence(self, con, key):
+        records = self.rows(con, """
+            SELECT * FROM research_evidence WHERE kind = ? AND symbol = ? AND source = ?
+                AND data_date = ? AND data_version = ?
+        """, key)
+        if not records:
+            return None
+        record = records[0]
+        record["payload"] = json.loads(record["payload"])
+        return record
 
     @staticmethod
     @contextmanager
