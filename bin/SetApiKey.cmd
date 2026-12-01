@@ -66,4 +66,4 @@ while ($true) {
 }
 
 [Environment]::SetEnvironmentVariable($name, $key, 'User')
-Write-Host '[配置成功] 同花顺 API Key 已通过验证并保存。请打开新终端后运行项目。'
+Write-Host '[配置成功] 同花顺 API Key 已通过验证并保存'

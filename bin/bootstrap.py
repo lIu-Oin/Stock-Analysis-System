@@ -159,9 +159,11 @@ def main():
             else:
                 raise RuntimeError("等待另一个环境初始化进程完成时超时。")
             prepare(requirement)
-        if os.getenv("STOCK_ANALYSIS_SETUP_ONLY") == "1":
-            log("环境初始化完成。")
-            return 0
+            if os.getenv("STOCK_ANALYSIS_SETUP_ONLY") == "1":
+                result = subprocess.call([PYTHON, "-I", "-m", "stock_analysis", "init"], cwd=ROOT)
+                if result == 0:
+                    log("环境和本地数据库初始化完成。")
+                return result
         args = sys.argv[1:] or ["--help"]
         return subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *args], cwd=ROOT)
     except (OSError, ValueError, RuntimeError, BadZipFile, subprocess.CalledProcessError) as error:
