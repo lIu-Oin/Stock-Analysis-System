@@ -13,5 +13,7 @@ __pycache__/
 *.duckdb
 *.duckdb.wal
 *.duckdb.collection.lock
+*.duckdb.write.lock
+*.duckdb.sync.lock
 *.tmp
 sdk-source.zip

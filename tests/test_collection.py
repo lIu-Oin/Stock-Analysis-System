@@ -1,14 +1,18 @@
 import json
+import shutil
 import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+import duckdb
+
 from stock_analysis.collection import collect_stock, five_year_start, migrate_database, read_collected
+from stock_analysis.migrations import migrate
 from stock_analysis.models import DataError, ProviderError
 from stock_analysis.providers.raw_hithink import fetch_raw
-from stock_analysis.storage import MarketStorage
+from stock_analysis.storage import MarketStorage, SCHEMA
 
 
 class CollectionTests(unittest.TestCase):
@@ -19,15 +23,26 @@ class CollectionTests(unittest.TestCase):
         self.symbol = "002938.SZ"
         self.end = date(2025, 12, 31)
 
+    def _legacy_v1(self):
+        with duckdb.connect(str(self.storage.path)) as con, self.storage.transaction(con):
+            con.execute(SCHEMA)
+            migrate(con, target=1)
+
+    def _upgrade(self):
+        backup = self.storage.path.with_name("before.duckdb")
+        shutil.copyfile(self.storage.path, backup)
+        return migrate_database(self.storage, backup=backup, authorized=True)
+
     def test_upgrade_preserves_existing_evidence_and_is_repeatable(self):
+        self._legacy_v1()
         first = self.storage.freeze_evidence("fixture", self.symbol, "hithink", self.end, "B", {"value": 7})
-        self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2])
+        self.assertEqual([row["version"] for row in self._upgrade()], [1, 2])
         self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2])
         self.assertEqual(self.storage.read_evidence("fixture", self.symbol, "hithink", self.end,
                                                    first["data_version"]), first)
 
     def test_failed_page_preserves_raw_and_resumes_without_refetching_success(self):
-        migrate_database(self.storage)
+        self.storage.initialize()
         indicator = {"code": 0, "data": {"thscode": self.symbol, "report": "2025-4",
                      "abilities": [{"ability": "profitability", "indicators": [
                          {"index_id": "sale_gross_margin", "value": "19.0000"},
@@ -70,7 +85,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(five_year_start(date(2024, 2, 29)), date(2019, 2, 28))
 
     def test_news_resumes_from_opaque_cursor_without_refetching_first_page(self):
-        migrate_database(self.storage)
+        self.storage.initialize()
         first_page = {"code": 0, "data": {"items": [{"id": "a", "title": "fixture"}],
                       "has_more": True, "offset": "opaque-next"}}
         final_page = {"code": 0, "data": {"items": [{"id": "b", "title": "fixture"}],
@@ -91,11 +106,12 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(len(read_collected(self.storage, "stock-news", self.symbol)), 2)
 
     def test_failed_migration_rolls_back_and_preserves_existing_evidence(self):
+        self._legacy_v1()
         first = self.storage.freeze_evidence("fixture", self.symbol, "hithink", self.end, "B", {"value": 7})
         with self.storage.connect() as con:
             con.execute("CREATE TABLE api_sync_checkpoints (existing INTEGER)")
         with self.assertRaisesRegex(Exception, "api_sync_checkpoints"):
-            migrate_database(self.storage)
+            self._upgrade()
         with self.storage.connect_read_only() as con:
             self.assertEqual(con.execute("SELECT max(version) FROM market_schema_version").fetchone(), (1,))
             tables = {name for name, in con.execute("SHOW TABLES").fetchall()}

@@ -4,11 +4,11 @@
 
 ## Windows 安装
 
-1. 安装 64 位 Python 3.11 或以上版本。
-2. 首次双击 `bin/setup.bat`，等待依赖、固定版本 SDK 和本地数据库初始化完成。
+1. 安装 64 位 CPython。项目最低版本为 3.11，本轮 Windows 入口在 3.14.6 AMD64 上验证。
+2. 首次运行 `bin/setup.bat` 安装依赖与固定版本 SDK，并初始化本地数据库。需要双击后查看结果时，使用 `bin/setup-interactive.bat`。已有本地 Python 项目环境时，可用 `bin/setup.bat --mode offline` 初始化本地库。
 3. 需要联网查询时，运行 `bin/SetApiKey.cmd` 配置有效的同花顺 API Key。当前会话也可使用 `HITHINK_FINANCE_API_KEY`。凭据优先级见 [API Key 配置](skill/hithink-finance/references/api-key-onboarding.md)。
 
-从项目根目录运行以下命令。双击 `bin/run.bat` 可以查看帮助。
+从项目根目录运行以下命令。双击 `bin/run-interactive.bat` 可保留帮助窗口。自动化使用 `bin/run.bat`，成功、业务失败和参数错误通常分别返回 0、1、2。
 
 ```powershell
 .\bin\run.bat doctor
@@ -22,7 +22,30 @@
 
 `prepare-research` 核验并冻结个股核心数据，输出输入版本和分模块状态。D 级只用于数据核验。`prepare-sector` 用当前板块成分名单和本地前复权日线比较同一窗口的表现。运行 `prepare-sector --help` 可查看参数。历史区间的板块输出仍使用当前成分名单，不能用于重建历史成分或回测。
 
-证据存储首次使用时会在 DuckDB 中应用事务化的增量迁移。迁移前可指定隔离数据库演练，例如 `--db data/dev_acceptance/sandbox.duckdb`。正式数据库升级前，先关闭写入进程并备份数据库文件。
+新库由 `init` 显式初始化至 V2。已有库在升级前应关闭写入进程，确认无 WAL，并备份到独立路径。先在隔离副本演练。执行升级须使用 `migrate-db --allow-existing --backup <独立备份路径>`，程序会比对一致性和摘要。V0 可继续查询旧行情，采集及证据冻结分别需要 V2 和 V1。已处于 V2 时重复执行只回读迁移记录。
+
+`doctor` 和 `status` 只读，`doctor --online` 才探测鉴权。全局选项 `--mode offline|auto|refresh` 和 `--db` 放在子命令之前。优先级为显式 CLI 参数、项目配置、安全默认值。默认项目配置文件为 `stock-analysis.toml`，也可以通过 `--config` 指定。示例内容如下。
+
+```toml
+version = 1
+database = "data/market.duckdb"
+mode = "auto"
+```
+
+`offline` 禁止网络调用，依据本地行情、日历和证券信息降级。它仍可按显式命令初始化库或冻结研判证据。`auto` 优先读取本地缓存，`prepare-research --sync` 允许在缓存不足时尝试同步。刷新日 K 时，将全局 `--mode refresh` 放在 `sync` 之前。V2 同花顺库仅采集指定证券、日期窗口及复权口径。显式联网查询及采集命令仍按其参数访问数据源。
+
+```powershell
+.in
+un.bat --mode offline data query daily 002938.SZ --adjust forward --start 2025-01-02 --end 2025-12-31
+.in
+un.bat --mode offline data coverage daily 002938.SZ --adjust forward
+.in
+un.bat --mode offline data freshness quote 002938.SZ
+.in
+un.bat --mode offline data conflicts daily 002938.SZ --adjust forward
+```
+
+日 K 优先读取同来源、同复权的单次采集版本，兼容无匹配采集观察的旧表。使用 `--version` 指定采集任务，或用带时区的 `--as-of` 限制观察时点。S1 以 `UNVERIFIED` 标识尚未完成正式覆盖、复权和时点质量门禁的采集数据。技术指标可用于核验，正式研判和预案验证会对相关输入降级或停止。
 
 ## 离线测试
 
@@ -32,4 +55,4 @@ python -m unittest discover -s tests -v
 python -m compileall -q src tests
 ```
 
-测试使用临时 DuckDB。真实历史报告用例需要本地核验材料，缺失时会说明原因并跳过。联网失败时，可使用 `doctor` 区分 SDK、数据库和鉴权问题。客户端专用接口会直接返回权限说明。
+测试使用临时 DuckDB。真实历史报告用例需要本地核验材料，缺失时会说明原因并跳过。联网失败时，可使用 `doctor --online` 区分 SDK、数据库和鉴权问题。客户端专用接口会直接返回权限说明。

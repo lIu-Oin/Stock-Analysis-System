@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -23,7 +25,7 @@ PYTHON = VENV / "Scripts" / "python.exe"
 STAMP = VENV / ".stock-analysis-environment.json"
 PROJECT = ROOT / "pyproject.toml"
 CONSTRAINTS = Path(__file__).with_name("constraints-windows.txt")
-SDK_COMMIT = "130b1e6b983864d8fea358ceb1a9019280937ad7"
+SDK_COMMIT = runpy.run_path(str(ROOT / "src/stock_analysis/_sdk_version.py"))["SDK_COMMIT"]
 SDK_NAME = f"Financial-API-{SDK_COMMIT}"
 SDK = ROOT / ".sdk-source" / SDK_NAME
 SDK_CLIENT = SDK / "python/toolkit/fuyao/scripts/fuyao_client.py"
@@ -103,7 +105,7 @@ def pip(*args):
            if key.upper() not in {"PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER", "PIP_PYTHON"}}
     env["PIP_CONFIG_FILE"] = os.devnull
     subprocess.run([PYTHON, "-I", "-m", "pip", "--require-virtualenv",
-                    "--disable-pip-version-check", "--no-input", *args], check=True, env=env)
+                    "--disable-pip-version-check", "--no-input", *args], check=True, env=env, stdout=sys.stderr)
 
 
 def prepare(requirement):
@@ -143,10 +145,27 @@ def prepare(requirement):
 def main():
     try:
         requirement = tomllib.loads(PROJECT.read_text(encoding="utf-8"))["project"]["requires-python"]
-        if (sys.prefix != sys.base_prefix or not supported(sys.version_info[:3], requirement)
+        if (struct.calcsize("P") != 8 or sys.prefix != sys.base_prefix or not supported(sys.version_info[:3], requirement)
                 or not Path(sys.executable).is_file()):
             log(f"请安装符合 {requirement} 要求的 Python。下载地址：https://www.python.org/downloads/windows/")
             return 2
+        args = sys.argv[1:]
+        setup_only = os.getenv("STOCK_ANALYSIS_SETUP_ONLY") == "1"
+        offline_setup = setup_only and any(
+            value == "--mode=offline" or (value == "--mode" and args[i + 1:i + 2] == ["offline"])
+            for i, value in enumerate(args)
+        )
+        if (not setup_only or offline_setup) and probe(requirement):
+            # An installed local CLI can run without downloading the optional SDK.
+            local = subprocess.run([PYTHON, "-I", "-c", "import stock_analysis, duckdb, pandas"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if local.returncode == 0:
+                command = [*args, "init"] if setup_only else args or ["--help"]
+                return subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *command], cwd=ROOT)
+        if not setup_only:
+            raise RuntimeError("本地 Python 项目环境尚未安装，请先运行 bin/setup.bat")
+        if offline_setup:
+            raise RuntimeError("离线安装需要已有的本地 Python 项目环境")
         # Windows releases the byte-range lock even if bootstrap is interrupted.
         with (ROOT / ".venv-bootstrap.lock").open("a+b") as lock:
             lock.seek(0)
@@ -159,8 +178,8 @@ def main():
             else:
                 raise RuntimeError("等待另一个环境初始化进程完成时超时。")
             prepare(requirement)
-            if os.getenv("STOCK_ANALYSIS_SETUP_ONLY") == "1":
-                result = subprocess.call([PYTHON, "-I", "-m", "stock_analysis", "init"], cwd=ROOT)
+            if setup_only:
+                result = subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *args, "init"], cwd=ROOT)
                 if result == 0:
                     log("环境和本地数据库初始化完成。")
                 return result

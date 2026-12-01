@@ -49,7 +49,7 @@ def prepare_sector(service, sector, benchmark, start, end):
     ranked, missing = [], []
     for code in codes:
         bars = service.daily(code, start, end, "forward")
-        if [bar["trade_date"] for bar in bars] != dates or any(bar["close"] <= 0 for bar in bars):
+        if [bar["trade_date"] for bar in bars] != dates or any(bar["close"] <= 0 or bar.get("quality_status") == "UNVERIFIED" for bar in bars):
             missing.append(code)
             continue
         change = _return_pct(bars[0]["close"], bars[-1]["close"])

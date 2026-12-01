@@ -2,11 +2,13 @@ import json
 from contextlib import contextmanager
 from dataclasses import astuple
 from pathlib import Path
+import os
 
 import duckdb
 
 from .evidence import encode_evidence
-from .migrations import migrate
+from .migrations import migrate, schema_version
+from .models import DataError
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS stock_info (
     symbol VARCHAR NOT NULL, name VARCHAR NOT NULL, source VARCHAR NOT NULL,
@@ -40,45 +42,72 @@ CREATE TABLE IF NOT EXISTS sync_records (
 
 class MarketStorage:
     def __init__(self, path: str | Path = "data/market.duckdb"):
-        self.path = Path(path)
+        self.path = Path(path).resolve()
+
+    @contextmanager
+    def _connection(self, *, read_only=False):
+        with duckdb.connect(str(self.path), read_only=read_only,
+                            config={"autoinstall_known_extensions": "false"}) as con:
+            con.execute("SET TimeZone = 'UTC'")
+            yield con
 
     @contextmanager
     def connect(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with duckdb.connect(str(self.path)) as connection:
-            with self.transaction(connection):
-                connection.execute("SET TimeZone = 'UTC'")
-                connection.execute(SCHEMA)
-            yield connection
+        with self._lock("write"):
+            if not self.path.is_file():
+                raise DataError("数据库不存在，请先运行 init")
+            with self._connection() as con:
+                schema_version(con)
+                yield con
 
     @contextmanager
     def connect_read_only(self):
-        with duckdb.connect(str(self.path), read_only=True) as connection:
-            yield connection
+        if not self.path.is_file():
+            raise DataError("数据库不存在，请先运行 init")
+        with self._connection(read_only=True) as con:
+            schema_version(con)
+            yield con
+
+    def initialize(self):
+        with self._lock("write"):
+            create = not self.path.exists()
+            with self._connection(read_only=not create) as con:
+                if create:
+                    with self.transaction(con):
+                        con.execute(SCHEMA)
+                        migrate(con)
+                return create, schema_version(con)
+
+    def collection_lock(self):
+        return self._lock("collection")
 
     @contextmanager
-    def collection_lock(self):
-        """Serialize migration and collection across CLI processes."""
-        import os
-
+    def _lock(self, operation):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.with_name(self.path.name + ".collection.lock").open("a+b") as lock:
-            if os.name == "nt":
-                import msvcrt
+        if self.path.exists() and self.path.stat().st_nlink > 1:
+            raise DataError("写入拒绝使用存在硬链接的数据库")
+        # Preserve the existing process-wide collection lock filename.
+        lock_path = self.path.with_name(self.path.name + f".{operation}.lock")
+        with lock_path.open("a+b") as lock:
+            try:
+                if os.name == "nt":
+                    import msvcrt
 
-                lock.seek(0)
-                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                from fcntl import LOCK_EX, LOCK_NB, flock
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    from fcntl import LOCK_EX, LOCK_NB, flock
 
-                flock(lock.fileno(), LOCK_EX | LOCK_NB)
+                    flock(lock.fileno(), LOCK_EX | LOCK_NB)
+            except OSError:
+                raise DataError(f"数据库锁冲突（{operation}）：{self.path.name}") from None
             yield
 
     def freeze_evidence(self, kind, symbol, source, data_date, quality_status, payload):
         data_version, content = encode_evidence(payload)
         with self.connect() as con, self.transaction(con):
-            # Initialize the additive schema only on the evidence workflow.
-            migrate(con, target=1)
+            if schema_version(con) < 1:
+                raise DataError("冻结证据需要先显式执行 migrate-db")
             key = (kind, symbol, source, data_date, data_version)
             con.execute("""
                 INSERT INTO research_evidence (kind, symbol, source, data_date,
@@ -88,7 +117,7 @@ class MarketStorage:
             return self._read_evidence(con, key)
 
     def read_evidence(self, kind, symbol, source, data_date, data_version):
-        with self.connect() as con, self.transaction(con):
+        with self.connect_read_only() as con:
             exists, = con.execute("""
                 SELECT count(*) FROM information_schema.tables
                 WHERE table_schema = 'main' AND table_name = 'research_evidence'
@@ -196,13 +225,28 @@ class MarketStorage:
         """, (symbol, source, adjust)).fetchone()
 
     def status(self, connection):
-        counts = connection.execute("""
-            SELECT (SELECT count(*) FROM stock_info), (SELECT count(*) FROM daily_prices),
-                   (SELECT count(*) FROM quote_snapshot), (SELECT count(*) FROM sync_records)
-        """).fetchone()
+        version = schema_version(connection)
+        tables = ["stock_info", "daily_prices", "quote_snapshot", "sync_records"]
+        if version >= 1:
+            tables.append("research_evidence")
+        if version >= 2:
+            tables.extend(("api_sync_runs", "api_sync_checkpoints", "api_raw_responses",
+                           "api_normalized_records"))
+        counts = {name: connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+                  for name in tables}
         return {
-            "path": str(self.path.resolve()),
-            "counts": dict(zip(("stock_info", "daily_prices", "quote_snapshot", "sync_records"), counts)),
+            "path": str(self.path),
+            "schema_version": version,
+            "v1_checksum": "HISTORICAL_NOT_RECORDED" if version else None,
+            "counts": counts,
+            "incomplete_collections": self.rows(connection, """
+                SELECT run_id, symbol, status, started_at FROM api_sync_runs
+                WHERE status <> 'COMPLETE_REQUESTS' ORDER BY started_at DESC LIMIT 10
+            """) if version >= 2 else [],
+            "collection_freshness": self.rows(connection, """
+                SELECT endpoint_id, max(fetched_at) AS last_observed_at FROM api_raw_responses
+                WHERE http_status = 200 AND business_status = 0 GROUP BY endpoint_id ORDER BY endpoint_id
+            """) if version >= 2 else [],
             "coverage": self.rows(connection, """
                 SELECT symbol, source, adjust, count(*) AS row_count, min(trade_date) AS start_date,
                     max(trade_date) AS end_date, max(updated_at) AS updated_at

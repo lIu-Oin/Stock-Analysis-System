@@ -18,6 +18,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.storage = MarketStorage(Path(directory.name) / "isolated.duckdb")
+        self.storage.initialize()
         self.service = Mock(source="hithink", storage=self.storage)
         self.start = date(2025, 1, 6)
         self.end = date(2025, 1, 7)
@@ -35,7 +36,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertNotEqual(first["data_version"], revised["data_version"])
         self.assertEqual(self.storage.read_evidence(*args[:-1], first["data_version"]), first)
         with self.storage.connect() as con:
-            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,)])
+            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,), (2,)])
             self.assertEqual(con.execute("SELECT count(*) FROM stock_info").fetchone(), (1,))
 
     def test_research_preserves_core_evidence_when_history_incomplete(self):

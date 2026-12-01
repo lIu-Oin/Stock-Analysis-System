@@ -95,6 +95,7 @@ class TechnicalIndicatorTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.storage = MarketStorage(Path(temp.name) / "test.duckdb")
+        self.storage.initialize()
         self.service = MarketService(self.storage)
 
     def save(self, bars):
@@ -374,6 +375,7 @@ class HistoricalReportIntegrationTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         storage = MarketStorage(Path(temp.name) / "test.duckdb")
+        storage.initialize()
         record = json.loads(review.read_text("utf-8-sig"))
         bars = [DailyPrice(**{**row, "trade_date": date.fromisoformat(row["trade_date"]),
                              "trade_time": datetime.fromisoformat(row["trade_time"]),

@@ -4,11 +4,12 @@ import json
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
-from hashlib import sha256
+from hashlib import file_digest, sha256
+from pathlib import Path
 from uuid import UUID, uuid4
 
 from .evidence import encode_evidence
-from .migrations import migrate
+from .migrations import SCHEMA_VERSION, migrate, schema_version
 from .models import MARKET_TZ, DailyPrice, DataError, MarketError, stock_code, validate_prices, validate_window
 from .providers.raw_hithink import fetch_raw
 from .queries import QUERIES, _index_code
@@ -42,7 +43,7 @@ def _stamp(value):
     return datetime.fromtimestamp(value / 1000, MARKET_TZ)
 
 
-def collection_pages(symbol, start, end, endpoints, indices=()):
+def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward")):
     for name in endpoints:
         if name == "calendar":
             yield name, {}
@@ -71,7 +72,7 @@ def collection_pages(symbol, start, end, endpoints, indices=()):
             first = start
             while first <= end:
                 last = min(end, date(first.year, 12, 31))
-                for adjustment in ("none", "forward"):
+                for adjustment in adjustments:
                     yield name, {"thscodes": symbol, "interval": "1d", "adjust": adjustment,
                                  "start": _ms(first), "end": _ms(last, time(23, 59, 59, 999000))}
                 first = last + timedelta(days=1)
@@ -248,7 +249,7 @@ def _checkpoint(con, run_id, page_key, name, request, status, count, error, raw_
 
 def _collect_page(storage, run_id, name, params, symbol, fetch):
     page_key, request = encode_evidence({"endpoint": name, "params": params})
-    with storage.connect() as con:
+    with storage.connect_read_only() as con:
         previous = con.execute("""
             SELECT status FROM api_sync_checkpoints WHERE run_id = ? AND page_key = ?
         """, (run_id, page_key)).fetchone()
@@ -285,14 +286,18 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
 
 
 def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pages=20,
-                  run_id=None, fetch=fetch_raw):
+                  run_id=None, fetch=None, adjustments=("none", "forward")):
     if not 1 <= news_pages <= 20:
         raise DataError("每次新闻采集须限制为 1 至 20 页")
+    if not adjustments or not set(adjustments) <= {"none", "forward"}:
+        raise DataError("采集复权口径无效")
+    if fetch is None:
+        fetch = fetch_raw
     with storage.collection_lock():
-        return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch)
+        return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments)
 
 
-def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch):
+def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments):
     symbol = stock_code(symbol)
     validate_window(start, end)
     if not endpoints or not set(endpoints) <= ENDPOINTS.keys():
@@ -302,7 +307,7 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
     indices = tuple(dict.fromkeys(_index_code(code) for code in indices))
     if set(endpoints).intersection(("index-daily", "sector-members")) and not 1 <= len(indices) <= 5:
         raise DataError("板块和指数采集须显式指定 1 至 5 个上下文代码")
-    pages = list(collection_pages(symbol, start, end, dict.fromkeys(endpoints), indices))
+    pages = list(collection_pages(symbol, start, end, dict.fromkeys(endpoints), indices, adjustments))
     if not pages:
         raise DataError("范围内没有可请求的页面")
     page_keys = [(name, *encode_evidence({"endpoint": name, "params": params})) for name, params in pages]
@@ -398,10 +403,27 @@ def collection_status(storage, con, run_id):
     return {**runs[0], "pages": pages, "database_coverage": dates}
 
 
-def migrate_database(storage):
-    with storage.collection_lock(), storage.connect() as con, storage.transaction(con):
-        migrate(con)
-        return storage.rows(con, "SELECT * FROM market_schema_version ORDER BY version")
+def migrate_database(storage, *, backup=None, authorized=False):
+    with storage.collection_lock(), storage._lock("write"):
+        if not storage.path.is_file():
+            raise DataError("数据库不存在，请使用 init 初始化新库")
+        with storage.connect_read_only() as con:
+            if schema_version(con) == SCHEMA_VERSION:
+                return storage.rows(con, "SELECT * FROM market_schema_version ORDER BY version")
+            if not authorized or backup is None:
+                raise DataError("升级已有库须显式授权并提供可验证的备份")
+            backup = Path(backup).resolve()
+            candidates = (storage.path, backup)
+            if not backup.is_file() or storage.path.samefile(backup) or any(
+                candidate.with_name(candidate.name + ".wal").exists() for candidate in candidates
+            ):
+                raise DataError("备份须为独立的一致副本，源库和备份均不能存在 WAL")
+            with type(storage)(backup).connect_read_only(), storage.path.open("rb") as original, backup.open("rb") as copy:
+                if file_digest(original, "sha256").digest() != file_digest(copy, "sha256").digest():
+                    raise DataError("备份与当前数据库摘要不一致")
+        with storage._connection() as con, storage.transaction(con):
+            migrate(con)
+            return storage.rows(con, "SELECT * FROM market_schema_version ORDER BY version")
 
 
 def read_collected(storage, endpoint, symbol, *, limit=50, adjustment=None, start=None, end=None):

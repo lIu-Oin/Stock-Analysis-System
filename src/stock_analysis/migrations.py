@@ -2,6 +2,8 @@
 
 from hashlib import sha256
 
+from .models import DataError
+
 SCHEMA_VERSION = 2
 
 API_SCHEMA = """
@@ -46,7 +48,61 @@ CREATE VIEW financial_statements AS
 """
 
 
+def schema_version(connection):
+    tables = {name for name, in connection.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+    ).fetchall()}
+    base = {"stock_info", "daily_prices", "quote_snapshot", "sync_records"}
+    if not base <= tables:
+        raise DataError("数据库缺少项目基础表")
+    keys = {table: tuple(columns) for table, columns in connection.execute("""
+        SELECT table_name, constraint_column_names FROM duckdb_constraints()
+        WHERE schema_name = 'main' AND constraint_type = 'PRIMARY KEY'
+    """).fetchall()}
+    required_keys = {
+        "stock_info": ("symbol", "source"),
+        "daily_prices": ("symbol", "trade_date", "adjust", "source"),
+        "quote_snapshot": ("symbol", "trade_time", "source"),
+        "sync_records": ("run_id",),
+    }
+    if any(keys.get(name) != key for name, key in required_keys.items()):
+        raise DataError("数据库基础表主键与项目 schema 不兼容")
+    if "market_schema_version" not in tables:
+        return 0
+
+    records = connection.execute("SELECT * FROM market_schema_version ORDER BY version")
+    columns = [column[0] for column in records.description]
+    history = [dict(zip(columns, row)) for row in records.fetchall()]
+    versions = [row["version"] for row in history]
+    if not versions or versions[-1] > SCHEMA_VERSION:
+        raise DataError("数据库 schema 版本未知或超出当前支持范围")
+    if versions != list(range(1, versions[-1] + 1)):
+        raise DataError("数据库迁移记录不连续")
+    if "research_evidence" not in tables:
+        raise DataError("数据库缺少 V1 研究证据表")
+    if history[0].get("checksum") is not None:
+        raise DataError("V1 历史迁移未记录校验值")
+    if versions[-1] >= 2:
+        required = {"api_sync_runs", "api_raw_responses", "api_normalized_records",
+                    "api_sync_checkpoints", "trading_calendar", "valuation_snapshots", "financial_statements"}
+        if not required <= tables or history[1].get("migration_name") != "api_collection":
+            raise DataError("数据库 V2 迁移记录或表结构不完整")
+        if history[1].get("checksum") != sha256(API_SCHEMA.encode("utf-8")).hexdigest():
+            raise DataError("数据库 V2 迁移校验值不匹配")
+        connection.execute("SELECT raw_id, run_id, fetched_at FROM api_raw_responses LIMIT 0")
+        connection.execute("SELECT record_key, content_hash, fields, raw_id FROM api_normalized_records LIMIT 0")
+        connection.execute("SELECT run_id, page_key, status, raw_id FROM api_sync_checkpoints LIMIT 0")
+    connection.execute("SELECT kind, data_version, payload FROM research_evidence LIMIT 0")
+    return versions[-1]
+
+
 def migrate(connection, target=SCHEMA_VERSION):
+    current = schema_version(connection)
+    if not 1 <= target <= SCHEMA_VERSION:
+        raise DataError("目标数据库 schema 版本不受支持")
+    if current >= target:
+        return
+
     connection.execute("""
         CREATE TABLE IF NOT EXISTS market_schema_version (
             version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -76,3 +132,4 @@ def migrate(connection, target=SCHEMA_VERSION):
             INSERT INTO market_schema_version(version, migration_name, checksum)
             VALUES (2, 'api_collection', ?)
         """, (sha256(API_SCHEMA.encode("utf-8")).hexdigest(),))
+    schema_version(connection)

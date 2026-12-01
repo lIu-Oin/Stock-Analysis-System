@@ -8,13 +8,13 @@ from importlib.metadata import version
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
+from .._sdk_version import SDK_COMMIT
 from ..models import (
     MARKET_TZ, Adjustment, DailyPrice, DataError, ProviderError, Quote, StockInfo,
     MarketQueryResult, number, stock_code, validate_adjustment, validate_window,
 )
 from ..queries import CLIENT_ONLY_QUERIES, QUERIES
 
-SDK_COMMIT = "130b1e6b983864d8fea358ceb1a9019280937ad7"
 SDK_ROOT = Path(__file__).resolve().parents[3] / ".sdk-source" / f"Financial-API-{SDK_COMMIT}"
 BUSINESS_ERRORS = {
     1001: "缺少必填参数", 1002: "参数格式无效", 1003: "参数超出范围", 1004: "参数冲突",

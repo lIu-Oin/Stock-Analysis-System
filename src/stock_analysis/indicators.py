@@ -207,7 +207,8 @@ def calculate_technical(rows, *, symbol, source, start, end, expected_dates=None
                     raise DataError("交易日超出请求范围或日期无效")
                 if previous is not None and day <= previous:
                     raise DataError("交易日重复或未按升序排列")
-                bar = DailyPrice(**row)
+                provenance = {"data_version", "observation_raw_id", "quality_status"}
+                bar = DailyPrice(**{key: value for key, value in row.items() if key not in provenance})
                 if (bar.symbol, bar.source, bar.adjust) != (symbol, source, "forward"):
                     raise DataError("证券、来源或前复权口径不一致")
                 if not currency or bar.currency != currency:

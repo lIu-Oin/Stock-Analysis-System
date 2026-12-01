@@ -9,10 +9,10 @@
 | `api_raw_responses` | 原始信封、脱敏请求、状态码、采集时点和原文 SHA-256 |
 | `api_normalized_records` | 按来源、端点、股票、业务键与内容哈希保存规范化版本 |
 
-关闭数据库写入进程后备份文件，在副本上运行迁移。检查版本号、旧表关键查询及数据行数，再重复运行迁移。迁移自身有事务边界。部署失败时保留故障副本，并用已验收的备份恢复。默认生产路径不会由采集命令隐式迁移。
+关闭数据库写入进程后备份文件，在副本上运行迁移。检查版本号、旧表关键查询及数据行数，再重复运行迁移。迁移自身有事务边界。部署失败时保留故障副本，并用已验收的备份恢复。当前命令均按解析后的数据库路径工作，已有数据库只能显式迁移。新库通过 init 直接初始化至 V2。
 
 ```powershell
-.\bin\run.bat --db data/dev_acceptance/persistence-v2.duckdb migrate-db
+.\bin\run.bat --db data/dev_acceptance/persistence-v2.duckdb migrate-db --allow-existing --backup data/dev_acceptance/persistence-v2-backup.duckdb
 .\bin\run.bat --db data/dev_acceptance/persistence-v2.duckdb collect-stock 002938.SZ --start 2025-12-01 --end 2025-12-31 --endpoint calendar --endpoint daily --endpoint valuation --endpoint income-statement
 .\bin\run.bat --db data/dev_acceptance/persistence-v2.duckdb collected-data valuation 002938.SZ
 ```
@@ -21,4 +21,4 @@
 
 通过 `collection-status` 查看原文 ID，通过 `collection-raw` 回读原始信封。日 K 可用 `collected-data daily 002938.SZ --adjust forward --limit 2000` 筛选同一复权口径。新闻按游标和 `--news-pages` 限制取数，达到上限或发现重复游标时任务记为部分完成。
 
-已有 `daily_prices` 与报告用同步入口继续承担常规行情读写。当前采集实现将历史修订放入规范化版本表，正式指标不会自动混用不同任务采集的前复权结果。
+日 K 统一查询优先选用同来源、同复权的单次采集观察，并回读相应的规范化行。没有匹配采集观察时可读取旧行情表。旧同步继续兼容旧数据，V2 同花顺库的显式范围刷新写入采集链路。采集日 K 在完成 S2 的正式质量门禁前标为 UNVERIFIED，可用于技术计算和数据排查。

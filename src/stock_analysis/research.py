@@ -47,19 +47,25 @@ def prepare_research(service, symbol, start, end, *, sync=False):
     modules["target_date"] = complete if target_date else {
         "status": "UNKNOWN", "reason": "目标日期未确认为已结束的交易日",
     }
-    bars = service.daily(symbol, end, end)
+    try:
+        bars = service.daily(symbol, end, end)
+    except MarketError as exc:
+        bars = []
+        sync_errors["target_daily"] = str(exc)
     bar = bars[0] if (len(bars) == 1 and bars[0]["close"] > 0
                       and (bars[0]["volume"] or bars[0]["turnover"])) else None
-    modules["target_daily"] = complete if bar else {"status": "UNKNOWN", "reason": "缺少有效不复权目标日K"}
-    modules["history"] = complete if indicators["calendar_verified"] else {
-        "status": "UNKNOWN", "reason": market_dates["reason"] or "历史交易日未核验",
+    modules["target_daily"] = complete if bar and bar.get("quality_status") != "UNVERIFIED" else {
+        "status": "UNKNOWN", "reason": "目标日K的正式版本待核验" if bar else "缺少有效不复权目标日K",
+    }
+    modules["history"] = complete if indicators["calendar_verified"] and indicators.get("quality_status") != "UNVERIFIED" else {
+        "status": "UNKNOWN", "reason": market_dates["reason"] or "历史交易日或复权版本未核验",
     }
     daily = indicators["daily"]["rows"]
     weekly = indicators["weekly"]["rows"]
     warmed = (daily and weekly and daily[-1]["values"]["expma120"] is not None
               and weekly[-1]["values"]["expma50"] is not None)
-    modules["indicators"] = complete if warmed else {
-        "status": "UNKNOWN", "reason": "日线或周线关键指标缺失或未达到预热窗口",
+    modules["indicators"] = complete if warmed and indicators.get("quality_status") != "UNVERIFIED" else {
+        "status": "UNKNOWN", "reason": "日线或周线关键指标、复权版本或预热窗口未满足要求",
     }
     for name in ("sector", "financials", "valuation", "moneyflow", "news"):
         modules[name] = {"status": "UNKNOWN", "reason": "本数据包未取得经核验的辅助模块"}

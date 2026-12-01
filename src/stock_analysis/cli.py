@@ -4,6 +4,7 @@ import logging
 import platform
 import sys
 from datetime import date, datetime
+from importlib.metadata import PackageNotFoundError, version
 from uuid import UUID
 
 import duckdb
@@ -12,8 +13,10 @@ from .collection import (
     ENDPOINTS, collect_stock, collection_status, five_year_start, migrate_database,
     read_collected, read_raw_response,
 )
-from .models import MarketError, iso_date
-from .providers.hithink import HiThinkProvider
+from .models import DataError, MarketError, iso_date
+from .config import MODES, Settings
+from .repository import inspect_data
+from .providers.hithink import HiThinkProvider, SDK_COMMIT, SDK_ROOT
 from .queries import QUERIES, _index_code, query_params, register_queries
 from .research import prepare_research
 from .sectors import prepare_sector
@@ -30,12 +33,32 @@ def _parse_date(value):
 
 def _parser():
     parser = argparse.ArgumentParser(description="本地 A 股行情系统")
-    parser.add_argument("--db", default="data/market.duckdb", help="DuckDB 文件路径")
+    parser.add_argument("--db", help="DuckDB 文件路径")
+    parser.add_argument("--config", help="项目 TOML 配置路径")
+    parser.add_argument("--mode", choices=MODES, help="网络运行模式，默认 auto")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="初始化数据库")
-    commands.add_parser("doctor", help="检查运行环境、SDK、数据库和真实鉴权")
+    doctor = commands.add_parser("doctor", help="检查本地运行环境、SDK 和数据库")
+    doctor.add_argument("--online", action="store_true", help="显式执行有限鉴权探测")
     commands.add_parser("status", help="查看数据库状态")
-    commands.add_parser("migrate-db", help="升级已备份的 DuckDB，请显式指定 --db")
+    migration = commands.add_parser("migrate-db", help="显式升级已有 DuckDB")
+    migration.add_argument("--allow-existing", action="store_true", help="授权升级当前解析出的已有库")
+    migration.add_argument("--backup", help="无 WAL 且与当前数据库摘要一致的独立备份")
+    data = commands.add_parser("data", help="查询本地数据及质量信息")
+    inspections = data.add_subparsers(dest="inspection", required=True)
+    for operation in ("query", "coverage", "freshness", "conflicts"):
+        view = inspections.add_parser(operation)
+        view.add_argument("endpoint", choices=("daily", "quote", "calendar", "security"))
+        view.add_argument("symbol")
+        view.add_argument("--source", default="hithink")
+        view.add_argument("--adjust", choices=("none", "forward"), default="none")
+        view.add_argument("--start", type=_parse_date)
+        view.add_argument("--end", type=_parse_date)
+        view.add_argument("--version", type=UUID)
+        view.add_argument("--as-of", type=lambda value: datetime.fromisoformat(value))
+        view.add_argument("--order", choices=("asc", "desc"), default="asc")
+        view.add_argument("--limit", type=int, default=50)
+        view.add_argument("--offset", type=int, default=0)
     collect = commands.add_parser("collect-stock", help="采集单股数据并保存 API 原文和规范化记录")
     collect.add_argument("symbol")
     collect.add_argument("--start", type=_parse_date)
@@ -96,15 +119,23 @@ def _parser():
 def _doctor(storage, provider):
     checks = {"python": {"ok": sys.version_info >= (3, 11), "version": platform.python_version()}}
     try:
-        with storage.connect() as con:
-            con.execute("SELECT 1").fetchone()
-            checks["database"] = {"ok": True, "version": duckdb.__version__}
-    except (duckdb.Error, OSError) as exc:
-        checks["database"] = {"ok": False, "error": type(exc).__name__}
+        with storage.connect_read_only() as con:
+            checks["database"] = {"ok": True, "version": duckdb.__version__, **storage.status(con)}
+    except (MarketError, duckdb.Error, OSError) as exc:
+        checks["database"] = {"ok": False, "error": str(exc) if isinstance(exc, MarketError) else type(exc).__name__}
+    if provider is None:
+        try:
+            installed = version("marketdb")
+        except PackageNotFoundError:
+            installed = None
+        available = installed is not None and (SDK_ROOT / "python/toolkit/fuyao/scripts/fuyao_client.py").is_file()
+        checks["sdk"] = {"ok": True, "available": available, "version": installed, "commit": SDK_COMMIT}
+        return checks
     try:
-        checks["sdk"] = {"ok": True, **provider.sdk_status()}
+        checks["sdk"] = {"ok": True, "available": True, **provider.sdk_status()}
     except MarketError as exc:
-        checks["sdk"] = {"ok": False, "error": str(exc)}
+        checks["sdk"] = {"ok": False, "available": False, "error": str(exc)}
+        return checks
     try:
         hits = provider.search_symbol("002938.SZ", limit=1)
         if not hits or hits[0].symbol != "002938.SZ":
@@ -128,22 +159,28 @@ def main(argv=None):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
-    storage = MarketStorage(args.db)
-    remote = args.command in QUERIES or args.command in (
-        "doctor", "search", "quote", "sync", "prepare-research", "prepare-sector",
-    )
-    remote = remote or getattr(args, "verify_calendar", False)
-    provider = HiThinkProvider() if remote else None
-    service = MarketService(storage, provider)
     exit_code = 0
     try:
+        settings = Settings.load(args.config)
+        mode = args.mode or settings.mode
+        storage = MarketStorage(args.db if args.db is not None else settings.database)
+        online = getattr(args, "online", False)
+        if mode == "offline" and (online or args.command == "collect-stock"):
+            raise DataError("离线模式禁止联网采集或鉴权")
+        remote = mode != "offline" and (args.command in QUERIES or args.command in (
+            "search", "quote", "sync", "prepare-research", "prepare-sector",
+        ) or online or getattr(args, "verify_calendar", False))
+        provider = HiThinkProvider() if remote else None
+        service = MarketService(storage, provider, mode=mode)
         if args.command == "migrate-db":
-            if args.db == "data/market.duckdb":
-                raise MarketError("迁移请显式指定已备份的数据库路径")
-            result = migrate_database(storage)
+            result = migrate_database(storage, backup=args.backup, authorized=args.allow_existing)
+        elif args.command == "data":
+            result = inspect_data(
+                storage, args.inspection, args.endpoint, args.symbol, source=args.source, adjust=args.adjust,
+                start=args.start, end=args.end, version=args.version, as_of=args.as_of,
+                order=args.order, limit=args.limit, offset=args.offset,
+            )
         elif args.command == "collect-stock":
-            if args.db == "data/market.duckdb":
-                raise MarketError("采集请显式指定已完成迁移的数据库路径")
             result = collect_stock(storage, args.symbol, args.start or five_year_start(args.end),
                                    args.end, args.endpoint, indices=args.index, news_pages=args.news_pages,
                                    run_id=args.resume)
@@ -157,11 +194,12 @@ def main(argv=None):
         elif args.command == "collection-raw":
             result = read_raw_response(storage, args.raw_id)
         elif args.command == "doctor":
-            result = _doctor(storage, provider)
+            result = _doctor(storage, provider if online else None)
             exit_code = int(any(not check["ok"] for check in result.values()))
         elif args.command == "init":
-            with storage.connect():
-                result = {"path": str(storage.path.resolve()), "initialized": True}
+            created, version = storage.initialize()
+            result = {"path": str(storage.path), "initialized": True, "created": created,
+                      "schema_version": version}
         elif args.command == "status":
             result = service.status()
         elif args.command == "search":
@@ -169,7 +207,7 @@ def main(argv=None):
         elif args.command == "quote":
             result = service.quote(args.symbol)
         elif args.command == "prepare-research":
-            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync)
+            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh")
             exit_code = int(result["quality_status"] == "D")
         elif args.command == "prepare-sector":
             result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end)
