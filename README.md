@@ -22,7 +22,7 @@
 
 `prepare-research` 核验并冻结个股核心数据，输出输入版本和分模块状态。D 级只用于数据核验。`prepare-sector` 用当前板块成分名单和本地前复权日线比较同一窗口的表现。运行 `prepare-sector --help` 可查看参数。历史区间的板块输出仍使用当前成分名单，不能用于重建历史成分或回测。
 
-新库由 `init` 显式初始化至 V2。已有库在升级前应关闭写入进程，确认无 WAL，并备份到独立路径。先在隔离副本演练。执行升级须使用 `migrate-db --allow-existing --backup <独立备份路径>`，程序会比对一致性和摘要。V0 可继续查询旧行情，采集及证据冻结分别需要 V2 和 V1。已处于 V2 时重复执行只回读迁移记录。
+新库由 `init` 显式初始化至 V3。已有库在升级前应关闭写入进程，确认无 WAL，并备份到独立路径。先在隔离副本演练。执行升级须使用 `migrate-db --allow-existing --backup <独立备份路径>`，程序会比对一致性和摘要。V0 可继续查询旧行情，采集及证据冻结分别需要 V2 和 V1。已处于 V3 时重复执行只回读迁移记录。
 
 `doctor` 和 `status` 只读，`doctor --online` 才探测鉴权。全局选项 `--mode offline|auto|refresh` 和 `--db` 放在子命令之前。优先级为显式 CLI 参数、项目配置、安全默认值。默认项目配置文件为 `stock-analysis.toml`，也可以通过 `--config` 指定。示例内容如下。
 
@@ -45,7 +45,11 @@ un.bat --mode offline data freshness quote 002938.SZ
 un.bat --mode offline data conflicts daily 002938.SZ --adjust forward
 ```
 
-日 K 优先读取同来源、同复权的单次采集版本，兼容无匹配采集观察的旧表。使用 `--version` 指定采集任务，或用带时区的 `--as-of` 限制观察时点。S1 以 `UNVERIFIED` 标识尚未完成正式覆盖、复权和时点质量门禁的采集数据。技术指标可用于核验，正式研判和预案验证会对相关输入降级或停止。
+日 K 优先读取同来源、同复权的单次采集版本。可通过 `--version` 重读固定任务。需要核验单条记录版本时，`data query --versions` 支持 `latest`、`as_of`、`all_versions` 和 `by_run`。历史可见性查询须提供带时区的 `--as-of`。没有披露或有效时点的财务和快照字段在时点查询中缺失，原始数据仍可用于排查。
+
+`prepare-research` 省略 `--end` 时选择范围内最近有发布证据的有效交易日。指定早于今天的 `--end` 时，默认采用该日北京时间日终。也可用 `--as-of` 指定可见时点。正式数据要求交易日历、证券状态、日 K 发布证据和所需的前复权序列一致性。仅有近一年日历时，五年窗口显示 `SOURCE_LIMITED`。技术数据排查可继续读旧行情，`technical-indicators --formal` 只输出通过门禁的指标。
+
+详见 [数据质量与时点口径](doc/database/data_quality.md)。
 
 ## 离线测试
 

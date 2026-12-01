@@ -132,7 +132,8 @@ class StageOneTests(unittest.TestCase):
                 self.assertTrue(technical["calendar_verified"])
                 self.assertEqual(UUID(technical["data_version"]), second["run_id"])
                 self.assertEqual(technical["daily"]["rows"][0]["close"], 9)
-                record = prepare_research(service, self.symbol, self.day, self.day, sync=True)
+                record = prepare_research(service, self.symbol, self.day, self.day, sync=True,
+                                          as_of=datetime.now(timezone.utc))
                 self.assertEqual(record["quality_status"], "D")
                 self.assertEqual(record["payload"]["target_daily"]["quality_status"], "UNVERIFIED")
                 self.assertEqual(record["payload"]["sync_errors"], {})
@@ -173,7 +174,7 @@ class StageOneTests(unittest.TestCase):
         self.assertLess(params["end"], _ms(self.day) + 86_400_000)
         self.assertEqual(service.daily(self.symbol, self.day, self.day, "none"), [])
 
-    def test_verified_legacy_fixture_uses_local_identity_calendar_and_history(self):
+    def test_legacy_fixture_remains_readable_but_requires_formal_evidence(self):
         self.storage.initialize()
         collect_stock(self.storage, self.symbol, self.day, self.day, ["calendar"], fetch=self._fetch)
         with self.storage.connect() as con:
@@ -186,9 +187,9 @@ class StageOneTests(unittest.TestCase):
         provider = Mock(source="hithink")
         service = MarketService(self.storage, provider)
         record = prepare_research(service, self.symbol, self.day, self.day, sync=True)
-        self.assertEqual(record["quality_status"], "C")
-        self.assertEqual(record["payload"]["modules"]["target_daily"]["status"], "COMPLETE")
-        self.assertEqual(record["payload"]["modules"]["history"]["status"], "COMPLETE")
+        self.assertEqual(record["quality_status"], "D")
+        self.assertEqual(len(service.daily(self.symbol, self.day, self.day)), 1)
+        self.assertEqual(record["payload"]["modules"]["target_daily"]["status"], "UNKNOWN")
         self.assertEqual(provider.mock_calls, [])
 
     def test_daily_does_not_merge_forward_runs_or_fall_back_across_sources(self):

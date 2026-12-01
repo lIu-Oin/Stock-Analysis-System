@@ -13,6 +13,7 @@ from ..models import (
     MARKET_TZ, Adjustment, DailyPrice, DataError, ProviderError, Quote, StockInfo,
     MarketQueryResult, number, stock_code, validate_adjustment, validate_window,
 )
+from ..quality import check_calendar_record, prior_year, utc_now
 from ..queries import CLIENT_ONLY_QUERIES, QUERIES
 
 SDK_ROOT = Path(__file__).resolve().parents[3] / ".sdk-source" / f"Financial-API-{SDK_COMMIT}"
@@ -60,6 +61,9 @@ def _rows(items: object) -> list[dict]:
 
 class HiThinkProvider:
     source = "hithink"
+
+    def __init__(self, clock=utc_now):
+        self.clock = clock
 
     def query(self, name: str, params: dict) -> MarketQueryResult:
         if name not in QUERIES:
@@ -193,21 +197,30 @@ class HiThinkProvider:
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             raise DataError("同花顺历史日K字段无效") from None
 
-    def get_trade_calendar(self, start: date, end: date) -> list[date]:
-        validate_window(start, end)
-        # 此 SDK 提交的公共 calendar_trading_days() 不接受日期参数。
-        data = self._request(
-            "交易日历", "_get", "/api/a-share/calendar/trading-days",
-            {"start_date": start.strftime("%Y%m%d"), "end_date": end.strftime("%Y%m%d")},
-        )
+    def calendar_observation(self):
+        data = self._request("交易日历", "_get", "/api/a-share/calendar/trading-days", {})
+        fetched_at = self.clock()
+        today = fetched_at.astimezone(MARKET_TZ).date()
+        start = prior_year(today)
         try:
-            days = set()
+            observed_at = _timestamp(data["timestamp"])
+            if observed_at > fetched_at or observed_at.date() < start or not data["item"]:
+                raise DataError("交易日历缺少有效的来源就绪时间或开放日")
+            dates = []
             for row in _rows(data["item"]):
                 day = _timestamp(row["date_ms"]).date()
-                if (row["date"] != day.strftime("%Y%m%d")
-                        or not start <= day <= end or day.weekday() >= 5):
-                    raise DataError("同花顺交易日历返回了不一致或超范围的日期")
-                days.add(day)
-            return sorted(days)
+                if row["date"] != day.strftime("%Y%m%d"):
+                    raise DataError("同花顺交易日历日期与时间戳不一致")
+                dates.append(day)
+            check_calendar_record(start, observed_at.date(), dates)
+            return {"coverage_start": start, "coverage_end": observed_at.date(),
+                    "trade_dates": dates, "fetched_at": fetched_at, "source_updated_at": observed_at}
         except (KeyError, TypeError, ValueError, OverflowError, OSError):
             raise DataError("同花顺交易日历字段无效") from None
+
+    def get_trade_calendar(self, start: date, end: date) -> list[date]:
+        validate_window(start, end)
+        observation = self.calendar_observation()
+        if not observation["coverage_start"] <= start <= end <= observation["coverage_end"]:
+            raise DataError("SOURCE_LIMITED：同花顺交易日历仅覆盖近一年实际已发布窗口")
+        return [day for day in observation["trade_dates"] if start <= day <= end]

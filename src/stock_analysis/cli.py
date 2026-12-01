@@ -48,13 +48,15 @@ def _parser():
     inspections = data.add_subparsers(dest="inspection", required=True)
     for operation in ("query", "coverage", "freshness", "conflicts"):
         view = inspections.add_parser(operation)
-        view.add_argument("endpoint", choices=("daily", "quote", "calendar", "security"))
+        view.add_argument("endpoint", choices=(*ENDPOINTS, "security"))
         view.add_argument("symbol")
         view.add_argument("--source", default="hithink")
         view.add_argument("--adjust", choices=("none", "forward"), default="none")
         view.add_argument("--start", type=_parse_date)
         view.add_argument("--end", type=_parse_date)
         view.add_argument("--version", type=UUID)
+        if operation == "query":
+            view.add_argument("--versions", choices=("latest", "as_of", "all_versions", "by_run"))
         view.add_argument("--as-of", type=lambda value: datetime.fromisoformat(value))
         view.add_argument("--order", choices=("asc", "desc"), default="asc")
         view.add_argument("--limit", type=int, default=50)
@@ -86,7 +88,8 @@ def _parser():
     research = commands.add_parser("prepare-research", help="核验并冻结个股研判输入")
     research.add_argument("symbol")
     research.add_argument("--start", type=_parse_date, required=True)
-    research.add_argument("--end", type=_parse_date, required=True)
+    research.add_argument("--end", type=_parse_date, help="省略时选择最近已确认的有效交易日")
+    research.add_argument("--as-of", type=datetime.fromisoformat, help="含时区的历史研判时点")
     research.add_argument("--sync", action="store_true", help="按本次范围同步目标日行情和前复权历史")
     sector = commands.add_parser("prepare-sector", help="比较板块与基准，并按本地成分股表现排序")
     sector.add_argument("sector", type=_index_code)
@@ -106,6 +109,7 @@ def _parser():
         if name != "technical-indicators":
             command.add_argument("--adjust", choices=("none", "forward"), default="none")
         else:
+            command.add_argument("--formal", action="store_true", help="仅返回完成正式质量核验的指标")
             command.add_argument("--latest", action="store_true", help="每个周期仅返回最近两根K的指标")
         if name in ("indicators", "technical-indicators"):
             command.add_argument("--verify-calendar", action="store_true",
@@ -178,7 +182,7 @@ def main(argv=None):
             result = inspect_data(
                 storage, args.inspection, args.endpoint, args.symbol, source=args.source, adjust=args.adjust,
                 start=args.start, end=args.end, version=args.version, as_of=args.as_of,
-                order=args.order, limit=args.limit, offset=args.offset,
+                order=args.order, limit=args.limit, offset=args.offset, version_mode=getattr(args, "versions", None),
             )
         elif args.command == "collect-stock":
             result = collect_stock(storage, args.symbol, args.start or five_year_start(args.end),
@@ -207,15 +211,17 @@ def main(argv=None):
         elif args.command == "quote":
             result = service.quote(args.symbol)
         elif args.command == "prepare-research":
-            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh")
+            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh", as_of=args.as_of)
             exit_code = int(result["quality_status"] == "D")
         elif args.command == "prepare-sector":
             result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end)
         elif args.command == "technical-indicators":
             result = service.technical_indicators(
-                args.symbol, args.start, args.end, verify_calendar=args.verify_calendar,
+                args.symbol, args.start, args.end, verify_calendar=args.verify_calendar, formal=args.formal,
             )
             if args.verify_calendar and not result["calendar_verified"]:
+                exit_code = 1
+            if args.formal and not result["formal_ready"]:
                 exit_code = 1
             if args.latest:
                 for period in ("daily", "weekly"):

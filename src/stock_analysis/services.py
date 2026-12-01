@@ -1,5 +1,6 @@
 from dataclasses import asdict
-from datetime import date, datetime, timedelta, timezone
+import json
+from datetime import date, timedelta
 from uuid import uuid4
 
 import duckdb
@@ -11,8 +12,12 @@ from .models import (
 )
 from .providers import MarketDataProvider
 from .storage import MarketStorage
-from .repository import daily_series, local_calendar, local_quote
+from .repository import (
+    calendar_quality, daily_quality, daily_series, local_calendar, local_quote,
+    observations, record_versions,
+)
 from .migrations import schema_version
+from .quality import market_phase, release_cutoff, snapshot_quality, utc_now
 
 
 def _request_windows(days, needed):
@@ -38,10 +43,11 @@ def _trade_dates(provider, start, end):
 
 class MarketService:
     def __init__(self, storage: MarketStorage, provider: MarketDataProvider | None = None,
-                 source: str = "hithink", mode: str = "auto"):
+                 source: str = "hithink", mode: str = "auto", clock=utc_now):
         self.storage = storage
         self.provider = provider
         self.mode = mode
+        self.clock = clock
         self.source = provider.source if provider is not None else source
 
     def _remote(self) -> MarketDataProvider:
@@ -73,16 +79,16 @@ class MarketService:
         if self.mode != "refresh":
             with self.storage.connect_read_only() as con:
                 cached = local_quote(self.storage, con, symbol, self.source)
-            if self.mode == "offline" or (
-                cached and timedelta(0) <= datetime.now(timezone.utc) - cached["trade_time"] <= timedelta(minutes=5)
-            ):
-                if cached is None:
-                    raise DataError("本地没有行情快照")
-                return cached
+            if cached is not None:
+                quality = snapshot_quality(cached["trade_time"], self.clock(), lifetime=300)
+                if self.mode == "offline" or quality["freshness_status"] == "FRESH":
+                    return {**cached, **quality}
+            elif self.mode == "offline":
+                raise DataError("本地没有行情快照")
         quote = self._remote().get_quote(symbol)
         with self.storage.connect() as con, self.storage.transaction(con):
             self.storage.save_quote(con, quote)
-        return asdict(quote)
+        return {**asdict(quote), **snapshot_quality(quote.trade_time, self.clock(), lifetime=300)}
 
     def query(self, name: str, params: dict):
         return asdict(self._remote().query(name, params))
@@ -92,14 +98,18 @@ class MarketService:
         symbol = stock_code(symbol)
         validate_window(start, end)
         validate_adjustment(adjust)
-        today = datetime.now(MARKET_TZ).date()
+        started = self.clock()
+        today = started.astimezone(MARKET_TZ).date()
         if end > today:
             raise DataError("同步结束日期不能晚于北京时间今天")
         refresh = refresh or self.mode == "refresh"
-        started = datetime.now(timezone.utc)
         run_id = uuid4()
         base = (run_id, symbol, self.source, adjust, start, end, started)
         effective_end = min(end, today - timedelta(days=1))
+        if end == today and started >= release_cutoff(today) and self.source == "hithink":
+            with self.storage.connect_read_only() as con:
+                if schema_version(con) >= 3:
+                    effective_end = end
         ordered, windows, no_bars = [], [], set()
 
         with self.storage._lock("sync"):
@@ -112,7 +122,7 @@ class MarketService:
                         )
                         collected = any(row.get("data_version") for row in cached_bars)
                         normalized_refresh = (
-                            self.mode == "refresh" and self.source == "hithink"
+                            (self.mode == "refresh" or effective_end == today) and self.source == "hithink"
                             and schema_version(con) >= 2
                         )
                         if (not refresh and cached_days and
@@ -140,7 +150,7 @@ class MarketService:
                         from .collection import collect_stock
 
                         result = collect_stock(self.storage, symbol, start, effective_end, ["daily"],
-                                               adjustments=(adjust,))
+                                               adjustments=(adjust,), clock=self.clock)
                         pages = result["pages"]
                         if result["status"] != "COMPLETE_REQUESTS":
                             raise DataError(f"行情采集未完成，任务 ID {result['run_id']}")
@@ -182,14 +192,14 @@ class MarketService:
                     with self.storage.connect() as con, self.storage.transaction(con):
                         self.storage.save_daily(con, ordered)
                         self.storage.save_sync(con, (
-                            *base, datetime.now(timezone.utc), "ok", len(ordered), sorted(no_bars), None,
+                            *base, self.clock(), "ok", len(ordered), sorted(no_bars), None,
                         ))
             except Exception as exc:
                 if self.mode != "offline":
                     message = str(exc) if isinstance(exc, MarketError) else type(exc).__name__
                     with self.storage.connect() as con, self.storage.transaction(con):
                         self.storage.save_sync(con, (
-                            *base, datetime.now(timezone.utc), "failed", 0, [], message,
+                            *base, self.clock(), "failed", 0, [], message,
                         ))
                 raise
         return {
@@ -204,26 +214,57 @@ class MarketService:
 
     def closed_trade_dates(self, start: date, end: date):
         validate_window(start, end)
-        today = datetime.now(MARKET_TZ).date()
+        today = self.clock().astimezone(MARKET_TZ).date()
         if end > today:
             raise DataError("校验截止日期不能晚于北京时间今天")
         dates = None
         if self.mode != "refresh":
             with self.storage.connect_read_only() as con:
-                dates = local_calendar(self.storage, con, self.source, start, end)
+                evidence = calendar_quality(self.storage, con, self.source, start, end, as_of=self.clock())
+                if evidence["consistency"] == "CONFLICT":
+                    raise DataError("交易日历来源冲突")
+                dates = evidence["days"] if evidence["status"] == "COMPLETE" else local_calendar(
+                    self.storage, con, self.source, start, end,
+                )
         if dates is None:
             dates = _trade_dates(self._remote(), start, end)
-        if end == today and end in dates:
-            raise DataError("当前交易日的正式日K发布状态尚未确认")
         return dates
 
     def verified_daily(self, symbol: str, start: date, end: date, adjust: Adjustment = "none"):
-        dates = self.closed_trade_dates(start, end)
-        bars = self.daily(symbol, start, end, adjust)
-        if (not dates or [bar["trade_date"] for bar in bars] != dates
-                or any(bar.get("quality_status") == "UNVERIFIED" for bar in bars)):
-            raise DataError("本地日K覆盖或版本未通过核验")
-        return bars
+        as_of = self.clock()
+        with self.storage.connect_read_only() as con, self.storage.transaction(con):
+            quality, bars = daily_quality(self.storage, con, stock_code(symbol), self.source,
+                                         adjust, start, end, as_of)
+        if not quality["formal_ready"]:
+            raise DataError("本地日K覆盖、发布或复权版本未通过核验")
+        expected = set(quality["expected_dates"])
+        return [row for row in bars if row["trade_date"] in expected]
+
+    def plan_price_comparability(self, symbol, base_date, end):
+        as_of = self.clock()
+        with self.storage.connect_read_only() as con, self.storage.transaction(con):
+            pages = observations(self.storage, con, "corporate-actions", symbol, self.source, as_of=as_of)
+            for page in pages:
+                params = json.loads(page["request_json"])["params"]
+                if params["from"] <= base_date.isoformat() and params["to"] >= end.isoformat():
+                    # Empty API results alone do not establish corporate-action completeness.
+                    break
+            else:
+                return {"status": "UNKNOWN", "reason": "缺少覆盖预案至验证期的公司行动观察"}
+            events = record_versions(self.storage, con, "corporate-actions", symbol, self.source,
+                                     as_of=as_of, mode="as_of")
+            evidence = self.storage.rows(con, """
+                SELECT source, data_version, evidence_ref, observed_at FROM corporate_action_coverage
+                WHERE symbol = ? AND coverage_start <= ? AND coverage_end >= ? AND observed_at <= ?
+                ORDER BY observed_at DESC LIMIT 1
+            """, (symbol, base_date, end, as_of)) if schema_version(con) >= 3 else []
+        affected = [row["data_date"] for row in events if base_date < row["data_date"] <= end]
+        if affected:
+            return {"status": "INCOMPARABLE", "dates": sorted(set(affected)),
+                    "reason": "区间存在公司行动，未取得可验证的价位换算证据"}
+        if not evidence:
+            return {"status": "UNKNOWN", "reason": "接口空记录尚无独立完整性证明"}
+        return {"status": "COMPARABLE", "evidence": evidence[0]}
 
     def indicators(self, symbol: str, start: date, end: date, adjust: Adjustment = "none",
                    *, verify_calendar=False):
@@ -238,10 +279,24 @@ class MarketService:
         ]
 
     def technical_indicators(self, symbol: str, start: date, end: date, *,
-                             expected_dates=None, verify_calendar=False):
+                             expected_dates=None, verify_calendar=False, formal=False):
         """读取一次本地前复权行情，返回研判使用的日线和周线指标。"""
         symbol = stock_code(symbol)
         validate_window(start, end)
+        if formal:
+            with self.storage.connect_read_only() as con, self.storage.transaction(con):
+                quality, bars = daily_quality(self.storage, con, symbol, self.source, "forward",
+                                              start, end, self.clock())
+            expected = set(quality["expected_dates"])
+            rows = [row for row in bars if row["trade_date"] in expected] if quality["formal_ready"] else []
+            reason = None if quality["formal_ready"] else "缺少正式的覆盖、发布或前复权一致性证据"
+            result = calculate_technical(rows, symbol=symbol, source=self.source, start=start, end=end,
+                                         expected_dates=expected, load_error=reason)
+            result["formal_ready"] = quality["formal_ready"]
+            result["quality_evidence"] = quality
+            result["data_version"] = quality["series"]["series_version"]
+            return result
+
         load_error = None
         try:
             rows = self.daily(symbol, start, end, "forward")
@@ -257,6 +312,13 @@ class MarketService:
                                      expected_dates=expected_dates, load_error=load_error)
         result["data_version"] = rows[0].get("data_version") if rows else None
         result["quality_status"] = "UNVERIFIED" if result["data_version"] else "LEGACY"
+        result["formal_ready"] = False
+        if verify_calendar and rows and rows[0].get("data_version"):
+            with self.storage.connect_read_only() as con:
+                quality, _ = daily_quality(self.storage, con, symbol, self.source, "forward", start, end,
+                                           self.clock(), version=result["data_version"])
+            result["formal_ready"] = quality["formal_ready"]
+            result["quality_evidence"] = quality
         return result
 
     def _daily(self, symbol, start, end, adjust, lookback=0):
@@ -265,6 +327,45 @@ class MarketService:
         validate_adjustment(adjust)
         with self.storage.connect_read_only() as con:
             return daily_series(self.storage, con, symbol, self.source, adjust, start, end, lookback)
+
+    def research_windows(self, symbol, start, end, as_of):
+        with self.storage.connect_read_only() as con, self.storage.transaction(con):
+            calendar = calendar_quality(self.storage, con, self.source, end, end, as_of=as_of)
+            target, bars = daily_quality(self.storage, con, symbol, self.source, "none", end, end, as_of)
+            history, forward = daily_quality(self.storage, con, symbol, self.source, "forward", start, end, as_of)
+        today = as_of.astimezone(MARKET_TZ).date()
+        if end == today:
+            is_open = end in calendar["days"] if calendar["status"] == "COMPLETE" else None
+            phase = market_phase(as_of, is_trade_day=is_open, released=target["formal_ready"])
+        else:
+            phase = ("CLOSED_CONFIRMED" if target["formal_ready"] else "NON_TRADING"
+                     if calendar["status"] == "COMPLETE" and end not in calendar["days"] else "UNKNOWN")
+        return {"target": target, "target_bars": bars, "history": history,
+                "history_bars": forward, "market_phase": phase}
+
+    def latest_confirmed_date(self, symbol, start, as_of):
+        end = as_of.astimezone(MARKET_TZ).date()
+        with self.storage.connect_read_only() as con, self.storage.transaction(con):
+            if schema_version(con) < 3:
+                raise DataError("缺少正式日K发布证据")
+            available = self.storage.rows(con, """
+                SELECT DISTINCT trade_date FROM daily_release_evidence
+                WHERE symbol = ? AND source = ? AND adjustment = 'none'
+                  AND trade_date BETWEEN ? AND ? AND verified_at <= ? ORDER BY trade_date DESC
+            """, (symbol, self.source, start, end, as_of))
+            for candidate in available:
+                day = candidate["trade_date"]
+                quality, _ = daily_quality(self.storage, con, symbol, self.source, "none", day, day, as_of)
+                if quality["formal_ready"]:
+                    return day
+        raise DataError("指定范围没有已确认的有效交易日")
+
+    def security_as_of(self, symbol, as_of):
+        with self.storage.connect_read_only() as con:
+            rows = self.storage.rows(con, """
+                SELECT * FROM stock_info WHERE symbol = ? AND source = ? AND updated_at <= ?
+            """, (symbol, self.source, as_of))
+        return rows[0] if rows else None
 
     def status(self):
         with self.storage.connect_read_only() as con:

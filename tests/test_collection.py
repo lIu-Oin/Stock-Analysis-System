@@ -36,8 +36,8 @@ class CollectionTests(unittest.TestCase):
     def test_upgrade_preserves_existing_evidence_and_is_repeatable(self):
         self._legacy_v1()
         first = self.storage.freeze_evidence("fixture", self.symbol, "hithink", self.end, "B", {"value": 7})
-        self.assertEqual([row["version"] for row in self._upgrade()], [1, 2])
-        self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2])
+        self.assertEqual([row["version"] for row in self._upgrade()], [1, 2, 3])
+        self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2, 3])
         self.assertEqual(self.storage.read_evidence("fixture", self.symbol, "hithink", self.end,
                                                    first["data_version"]), first)
 

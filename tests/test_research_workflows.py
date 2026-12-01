@@ -36,21 +36,24 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertNotEqual(first["data_version"], revised["data_version"])
         self.assertEqual(self.storage.read_evidence(*args[:-1], first["data_version"]), first)
         with self.storage.connect() as con:
-            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,), (2,)])
+            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,), (2,), (3,)])
             self.assertEqual(con.execute("SELECT count(*) FROM stock_info").fetchone(), (1,))
 
     def test_research_preserves_core_evidence_when_history_incomplete(self):
-        self.service.search.return_value = [{"symbol": self.symbol, "name": "Synthetic fixture"}]
-        self.service.technical_indicators.return_value = {
-            "calendar_verified": False,
-            "coverage": {"last_expected_date": self.end, "reason": "synthetic missing bar"},
-            "daily": {"rows": []}, "weekly": {"rows": []},
+        self.service.clock.return_value = datetime(2025, 1, 8, tzinfo=MARKET_TZ)
+        self.service.security_as_of.return_value = {"symbol": self.symbol, "name": "Synthetic fixture"}
+        evidence = {
+            "target": {"formal_ready": True},
+            "target_bars": [{"trade_date": self.end, "close": 10, "volume": 5, "turnover": 50}],
+            "history": {"formal_ready": False}, "history_bars": [], "market_phase": "CLOSED_CONFIRMED",
         }
-        self.service.daily.return_value = [{"trade_date": self.end, "close": 10, "volume": 5, "turnover": 50}]
+        self.service.research_windows.return_value = evidence
         record = prepare_research(self.service, self.symbol, self.start, self.end)
         self.assertEqual(record["quality_status"], "C")
         self.assertEqual(record["payload"]["target_daily"]["close"], 10)
-        self.service.daily.return_value = []
+        self.service.research_windows.return_value = {
+            **evidence, "target": {"formal_ready": False}, "target_bars": [], "market_phase": "UNKNOWN",
+        }
         record = prepare_research(self.service, self.symbol, self.start, self.end)
         self.assertEqual(record["quality_status"], "D")
         self.assertEqual(record["payload"]["data_quality"]["allowed_sections"], ["data_verification"])
@@ -92,6 +95,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         plan.update(support={"price": 9, "basis": "fixture"}, resistance={"price": 11, "basis": "fixture"})
         frozen = freeze_plan(self.storage, record, plan)
         plan["support"]["price"] = 8
+        self.service.plan_price_comparability.return_value = {"status": "COMPARABLE"}
         self.service.verified_daily.return_value = [{"trade_date": self.end, "low": 8.5, "high": 10.5}]
         with self.assertRaises(DataError):
             verify_plan_touches(self.service, frozen, self.start, self.end)

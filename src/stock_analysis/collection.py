@@ -13,6 +13,7 @@ from .migrations import SCHEMA_VERSION, migrate, schema_version
 from .models import MARKET_TZ, DailyPrice, DataError, MarketError, stock_code, validate_prices, validate_window
 from .providers.raw_hithink import fetch_raw
 from .queries import QUERIES, _index_code
+from .quality import release_cutoff, utc_now
 
 STATEMENTS = ("income-statement", "balance-sheet", "cash-flow-statement")
 ENDPOINTS = {
@@ -43,7 +44,7 @@ def _stamp(value):
     return datetime.fromtimestamp(value / 1000, MARKET_TZ)
 
 
-def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward")):
+def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward"), *, coherent_forward=False):
     for name in endpoints:
         if name == "calendar":
             yield name, {}
@@ -73,9 +74,14 @@ def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("no
             while first <= end:
                 last = min(end, date(first.year, 12, 31))
                 for adjustment in adjustments:
+                    if coherent_forward and adjustment == "forward":
+                        continue
                     yield name, {"thscodes": symbol, "interval": "1d", "adjust": adjustment,
                                  "start": _ms(first), "end": _ms(last, time(23, 59, 59, 999000))}
                 first = last + timedelta(days=1)
+            if coherent_forward and "forward" in adjustments:
+                yield name, {"thscodes": symbol, "interval": "1d", "adjust": "forward",
+                             "start": _ms(start), "end": _ms(end, time(23, 59, 59, 999000))}
 
 
 def _json_exact(value):
@@ -226,11 +232,16 @@ def normalize_page(name, params, symbol, data, fetched_at):
 def _daily_bar(symbol, row, adjustment, fetched_at):
     stamp = _stamp(row["date_ms"])
     values = _ohlcv(row)
+    if adjustment == "none" and (values[4] or values[5]) and min(values[:4]) <= 0:
+        raise DataError("不复权有效日K的价格须为正")
     return DailyPrice(symbol, stamp.date(), stamp, adjustment, *values,
                       "CNY", "hithink", fetched_at)
 
 
 def _ohlcv(row):
+    units = {"currency": "CNY", "volume_unit": "shares", "turnover_unit": "CNY"}
+    if any(key in row and row[key] != unit for key, unit in units.items()):
+        raise DataError("行情明示的币种或单位与接口口径不符")
     fields = ("open_price", "high_price", "low_price", "close_price", "volume", "turnover")
     values = [row[field] for field in fields]
     if any(type(value) not in (float, int, Decimal) for value in values):
@@ -278,6 +289,11 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
                     INSERT INTO api_normalized_records
                     VALUES ('hithink', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """, [(name, *record, raw_id) for record in records])
+                if schema_version(con) >= 3:
+                    con.executemany("""
+                        INSERT INTO api_record_observations VALUES (?, 'hithink', ?, ?, ?, ?)
+                        ON CONFLICT DO NOTHING
+                    """, [(raw_id, name, record[0], record[1], record[7]) for record in records])
             _checkpoint(con, run_id, page_key, name, request, status, len(records), error, raw_id)
     except (MarketError, KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         with storage.connect() as con, storage.transaction(con):
@@ -286,7 +302,7 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
 
 
 def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pages=20,
-                  run_id=None, fetch=None, adjustments=("none", "forward")):
+                  run_id=None, fetch=None, adjustments=("none", "forward"), clock=utc_now):
     if not 1 <= news_pages <= 20:
         raise DataError("每次新闻采集须限制为 1 至 20 页")
     if not adjustments or not set(adjustments) <= {"none", "forward"}:
@@ -294,20 +310,25 @@ def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pa
     if fetch is None:
         fetch = fetch_raw
     with storage.collection_lock():
-        return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments)
+        return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments, clock)
 
 
-def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments):
+def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments, clock):
     symbol = stock_code(symbol)
     validate_window(start, end)
     if not endpoints or not set(endpoints) <= ENDPOINTS.keys():
         raise DataError("采集端点不在允许列表")
-    if end >= datetime.now(MARKET_TZ).date() or start < five_year_start(end):
-        raise DataError("采集窗口须在五年内，且截止日须早于北京时间今天")
+    now = clock()
+    today = now.astimezone(MARKET_TZ).date()
+    if end > today or start < five_year_start(end):
+        raise DataError("采集窗口须在五年内，且截止日不得晚于北京时间今天")
+    if end == today and {"daily", "index-daily"}.intersection(endpoints) and now < release_cutoff(today):
+        raise DataError("收盘前不能采集当日正式日K")
     indices = tuple(dict.fromkeys(_index_code(code) for code in indices))
     if set(endpoints).intersection(("index-daily", "sector-members")) and not 1 <= len(indices) <= 5:
         raise DataError("板块和指数采集须显式指定 1 至 5 个上下文代码")
-    pages = list(collection_pages(symbol, start, end, dict.fromkeys(endpoints), indices, adjustments))
+    plan = (symbol, start, end, dict.fromkeys(endpoints), indices, adjustments)
+    pages = list(collection_pages(*plan, coherent_forward=True))
     if not pages:
         raise DataError("范围内没有可请求的页面")
     page_keys = [(name, *encode_evidence({"endpoint": name, "params": params})) for name, params in pages]
@@ -325,11 +346,21 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
             """, (run_id,)).fetchall():
                 if endpoint != "stock-news" or json.loads(request)["params"]["offset"] == "first":
                     existing.add(key)
-            if previous[0] != symbol or existing != {page_key for _, page_key, _ in page_keys}:
+            if existing != {page_key for _, page_key, _ in page_keys}:
+                legacy_pages = list(collection_pages(*plan))
+                legacy_keys = {encode_evidence({"endpoint": name, "params": params})[0]
+                               for name, params in legacy_pages}
+                if existing == legacy_keys:
+                    pages = legacy_pages
+                else:
+                    raise DataError("续传须使用相同证券、窗口和端点")
+            if previous[0] != symbol:
                 raise DataError("续传须使用相同证券、窗口和端点")
         else:
-            con.execute("INSERT INTO api_sync_runs (run_id, source, symbol, status) VALUES (?, 'hithink', ?, 'RUNNING')",
-                        (run_id, symbol))
+            con.execute("""
+                INSERT INTO api_sync_runs (run_id, source, symbol, started_at, status)
+                VALUES (?, 'hithink', ?, ?, 'RUNNING')
+            """, (run_id, symbol, now))
             for name, page_key, request in page_keys:
                 _checkpoint(con, run_id, page_key, name, request, "PENDING", None, None, None)
     news_truncated = False
@@ -339,7 +370,7 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
         else:
             _collect_page(storage, run_id, name, params, symbol, fetch)
     with storage.connect() as con, storage.transaction(con):
-        result = collection_status(storage, con, run_id)
+        result = collection_status(storage, con, run_id, include_quality=False)
         statuses = {page["status"] for page in result["pages"]}
         if statuses == {"BLOCKED"}:
             status = "BLOCKED"
@@ -347,8 +378,10 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
             status = "FAILED"
         else:
             status = "PARTIAL" if news_truncated or statuses - {"SUCCESS", "EMPTY"} else "COMPLETE_REQUESTS"
-        con.execute("UPDATE api_sync_runs SET status = ?, finished_at = now() WHERE run_id = ?", (status, run_id))
-        return collection_status(storage, con, run_id)
+        finished_at = clock()
+        con.execute("UPDATE api_sync_runs SET status = ?, finished_at = ? WHERE run_id = ?",
+                    (status, finished_at, run_id))
+        return collection_status(storage, con, run_id, as_of=finished_at)
 
 
 def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
@@ -380,7 +413,7 @@ def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
     return True
 
 
-def collection_status(storage, con, run_id):
+def collection_status(storage, con, run_id, *, include_quality=True, as_of=None):
     runs = storage.rows(con, "SELECT * FROM api_sync_runs WHERE run_id = ?", (run_id,))
     if not runs:
         raise DataError("找不到采集任务")
@@ -390,6 +423,53 @@ def collection_status(storage, con, run_id):
     """, (run_id,))
     for page in pages:
         page["request_json"] = json.loads(page["request_json"])
+    task_coverage = []
+    if include_quality:
+        from .repository import daily_quality
+
+        groups = {}
+        for page in pages:
+            params = page["request_json"]["params"]
+            key = (page["endpoint_id"], params.get("adjust"))
+            groups.setdefault(key, []).append(page)
+        for (endpoint, adjust), selected in sorted(groups.items()):
+            coverage = {
+                "endpoint_id": endpoint, "adjustment": adjust,
+                "successful_pages": sum(page["status"] == "SUCCESS" for page in selected),
+                "empty_pages": sum(page["status"] == "EMPTY" for page in selected),
+                "unfinished_pages": sum(page["status"] not in ("SUCCESS", "EMPTY") for page in selected),
+                "observed_records": sum(page["row_count"] or 0 for page in selected
+                                        if page["status"] == "SUCCESS"),
+                "coverage_status": "UNVERIFIED",
+            }
+            if endpoint == "stock-news":
+                last = con.execute("""
+                    SELECT json_extract(r.response_json, '$.data.has_more')
+                    FROM api_sync_checkpoints p JOIN api_raw_responses r USING (raw_id)
+                    WHERE p.run_id = ? AND p.endpoint_id = 'stock-news'
+                      AND p.status IN ('SUCCESS', 'EMPTY')
+                    ORDER BY p.updated_at DESC, r.fetched_at DESC LIMIT 1
+                """, (run_id,)).fetchone()
+                terminal = last and last[0] == "false" and not coverage["unfinished_pages"]
+                coverage["pagination_status"] = ("TERMINAL" if terminal else "INCOMPLETE"
+                                                 if coverage["observed_records"] else "UNKNOWN")
+                coverage["coverage_status"] = "PARTIAL" if coverage["pagination_status"] == "INCOMPLETE" else "UNVERIFIED"
+            if endpoint in (*STATEMENTS, "financial-indicators"):
+                coverage["requested_periods"] = sorted({
+                    f"{params['report']}" if "report" in params else
+                    f"{_stamp(params['start']).date()} 至 {_stamp(params['end']).date()}"
+                    for page in selected for params in [page["request_json"]["params"]]
+                })
+                coverage["pending_checks"] = ["披露状态与应有报告期须有独立证据"]
+            if endpoint == "daily":
+                first = min(_stamp(page["request_json"]["params"]["start"]).date() for page in selected)
+                last = max(_stamp(page["request_json"]["params"]["end"]).date() for page in selected)
+                quality, _ = daily_quality(storage, con, runs[0]["symbol"], runs[0]["source"], adjust,
+                                           first, last, as_of or utc_now(), version=str(run_id))
+                coverage.update({key: quality[key] for key in (
+                    "coverage_status", "missing_dates", "unknown_dates", "consistency", "series",
+                )})
+            task_coverage.append(coverage)
     dates = storage.rows(con, """
         SELECT n.endpoint_id, n.adjustment, min(n.data_date) AS earliest, max(n.data_date) AS latest,
                count(DISTINCT n.record_key) AS business_keys
@@ -400,7 +480,7 @@ def collection_status(storage, con, run_id):
         )
         GROUP BY n.endpoint_id, n.adjustment ORDER BY n.endpoint_id, n.adjustment
     """, (runs[0]["symbol"], run_id))
-    return {**runs[0], "pages": pages, "database_coverage": dates}
+    return {**runs[0], "pages": pages, "task_coverage": task_coverage, "database_coverage": dates}
 
 
 def migrate_database(storage, *, backup=None, authorized=False):

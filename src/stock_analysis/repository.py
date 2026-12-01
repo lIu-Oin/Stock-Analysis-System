@@ -5,25 +5,30 @@ from dataclasses import asdict
 from datetime import date
 from decimal import Decimal
 
-from .collection import _daily_bar, _stamp, normalize_page
+from .collection import ENDPOINTS, _daily_bar, _stamp, normalize_page
 from .models import MARKET_TZ, DataError, number, stock_code, validate_window
 from .migrations import schema_version
+from .quality import snapshot_quality, utc_now
 
 
 def observations(storage, con, endpoint, symbol, source, *, as_of=None):
     if schema_version(con) < 2:
         return []
     return storage.rows(con, """
-        SELECT p.run_id, r.raw_id, r.fetched_at, r.response_json, p.request_json,
+        SELECT p.run_id, r.raw_id, r.fetched_at, r.response_json, p.request_json, runs.symbol AS run_symbol,
                runs.started_at
         FROM api_sync_checkpoints p
         JOIN api_raw_responses r ON r.raw_id = p.raw_id
         JOIN api_sync_runs runs ON runs.run_id = p.run_id
-        WHERE p.endpoint_id = ? AND (? = 'A_SHARE' OR runs.symbol = ?) AND runs.source = ?
+        WHERE p.endpoint_id = ? AND (? = 'A_SHARE' OR runs.symbol = ?
+              OR (p.endpoint_id IN ('index-daily','sector-members')
+                  AND json_extract_string(p.request_json, '$.params.thscode') = ?))
+          AND runs.source = ?
           AND p.status IN ('SUCCESS', 'EMPTY') AND r.run_id = p.run_id AND r.endpoint_id = p.endpoint_id
+          AND r.http_status = 200 AND r.business_status = 0
           AND (CAST(? AS TIMESTAMPTZ) IS NULL OR r.fetched_at <= ?)
         ORDER BY runs.started_at DESC, p.run_id DESC, r.fetched_at DESC, r.raw_id DESC
-    """, (endpoint, symbol, symbol, source, as_of, as_of))
+    """, (endpoint, symbol, symbol, symbol, source, as_of, as_of))
 
 
 def daily_series(storage, con, symbol, source, adjust, start, end, lookback=0,
@@ -53,6 +58,8 @@ def daily_series(storage, con, symbol, source, adjust, start, end, lookback=0,
         for record in normalize_page("daily", params, symbol, envelope["data"], page["fetched_at"]):
             _, key, day, _, _, _, _, digest, _ = record
             if day <= end and (day >= start or lookback):
+                if as_of and record[3] > as_of:
+                    continue
                 if key in expected and expected[key][0] != digest:
                     raise DataError("同一采集版本中存在冲突日K")
                 expected[key] = (digest, page)
@@ -119,24 +126,54 @@ def local_quote(storage, con, symbol, source):
 
 
 def inspect_data(storage, operation, endpoint, symbol, *, source="hithink", adjust="none",
-                 start=None, end=None, version=None, as_of=None, order="asc", limit=50, offset=0):
+                 start=None, end=None, version=None, as_of=None, order="asc", limit=50, offset=0,
+                 version_mode=None):
     if operation not in ("query", "coverage", "freshness", "conflicts"):
         raise DataError("未知数据检查类型")
-    if endpoint not in ("daily", "quote", "calendar", "security"):
+    if endpoint not in ENDPOINTS and endpoint != "security":
         raise DataError("未知数据类型")
-    symbol = "A_SHARE" if endpoint == "calendar" else stock_code(symbol)
+    if endpoint in ("sector-members", "index-daily"):
+        from .queries import _index_code
+        symbol = _index_code(symbol)
+    elif endpoint == "calendar":
+        symbol = "A_SHARE"
+    else:
+        symbol = stock_code(symbol)
     start, end = start or date(1900, 1, 1), end or date(9999, 12, 31)
     validate_window(start, end)
     if not 1 <= limit <= 5000 or offset < 0:
         raise DataError("分页要求 limit 为 1 至 5000，offset 非负")
     if as_of and as_of.tzinfo is None:
         raise DataError("--as-of 须包含时区")
-    if (operation == "conflicts" or endpoint != "daily") and (version or as_of):
-        raise DataError("当前仅日K的查询、覆盖和时效支持指定采集版本及观察时点")
+    if (operation == "conflicts" or endpoint == "security") and (version or as_of or version_mode):
+        raise DataError("当前查询类型不支持版本或时点选择")
+    if version_mode == "latest" and as_of is not None:
+        raise DataError("指定时点时请使用 as_of 或 all_versions")
+    if version_mode and operation != "query":
+        raise DataError("显式版本视图仅支持 data query")
+    coverage = None
     with storage.connect_read_only() as con:
-        if operation == "conflicts":
+        if operation == "coverage" and endpoint == "daily" and start != date(1900, 1, 1) and end != date(9999, 12, 31):
+            coverage, rows = daily_quality(storage, con, symbol, source, adjust, start, end,
+                                           as_of or utc_now(), version=str(version) if version else None)
+            quality = "VERIFIED" if coverage["formal_ready"] else "UNVERIFIED"
+        elif operation != "conflicts" and (version_mode or endpoint not in ("daily", "quote", "calendar", "security")
+                                             or (endpoint != "daily" and (version or as_of))):
+            rows = record_versions(storage, con, endpoint, symbol, source, as_of=as_of, run_id=version,
+                                   mode=version_mode or ("by_run" if version else "as_of" if as_of else "latest"),
+                                   adjustment=adjust if endpoint == "daily" else None)
+            rows = [row for row in rows if row["data_date"] is None or start <= row["data_date"] <= end]
+            rows.sort(key=lambda row: (row["data_date"] or date.min, row["record_key"], row["last_confirmed_at"]))
+            quality = "UNVERIFIED"
+            if operation == "coverage":
+                coverage = {"coverage_status": "UNVERIFIED",
+                            "visible_periods": sorted({row["period_end"] for row in rows if row["period_end"]}),
+                            "pending_checks": ["缺少已核验的应披露范围、披露状态或完整分页证据"]}
+        elif operation == "conflicts":
             rows = storage.rows(con, """
-                SELECT record_key, min(data_date) AS data_date, count(*) AS distinct_versions
+                SELECT record_key, min(data_date) AS data_date, count(*) AS distinct_versions,
+                       list(content_hash ORDER BY content_hash) AS content_hashes,
+                       '同业务键存在不同内容，须核对发布与修订证据' AS reason
                 FROM api_normalized_records
                 WHERE endpoint_id = ? AND symbol = ? AND source = ?
                   AND (? <> 'daily' OR adjustment = ?)
@@ -167,16 +204,196 @@ def inspect_data(storage, operation, endpoint, symbol, *, source="hithink", adju
                                 (symbol, source))
             quality = "LEGACY" if rows else "UNVERIFIED"
     dates = [day for row in rows if (day := row.get("trade_date", row.get("data_date"))) is not None]
-    times = [row["updated_at"] for row in rows if row.get("updated_at")]
+    times = [stamp for row in rows if (stamp := row.get("last_confirmed_at", row.get("updated_at")))]
+    freshness = {"freshness_status": "UNKNOWN"}
+    if endpoint in ("quote", "auction") and rows:
+        timestamp = rows[-1].get("trade_time", rows[-1].get("data_time"))
+        state = rows[-1].get("fields", {}).get("data_status")
+        freshness = snapshot_quality(
+            timestamp, as_of or utc_now(), lifetime=300 if endpoint == "quote" else 60,
+            release_status="CONFIRMED" if state in ("ready", "final") else "UNVERIFIED",
+        )
     result = {"endpoint": endpoint, "symbol": symbol, "source": source,
               "quality_status": quality, "row_count": len(rows),
               "versions": sorted({row["data_version"] for row in rows if row.get("data_version")})}
     if operation == "coverage":
         return {**result, "start": min(dates, default=None), "end": max(dates, default=None),
-                "coverage_status": "UNVERIFIED"}
+                "coverage_status": "UNVERIFIED", **(coverage or {})}
     if operation == "freshness":
-        return {**result, "last_observed_at": max(times, default=None), "freshness_status": "UNKNOWN"}
+        return {**result, "last_observed_at": max(times, default=None), **freshness}
     if order == "desc":
         rows.reverse()
     return {**result, "offset": offset, "limit": limit,
             "rows": rows[offset:offset + limit]}
+
+
+def record_versions(storage, con, endpoint, symbol, source, *, as_of=None, run_id=None,
+                    mode="latest", adjustment=None):
+    """Select observed versions. A historical cutoff needs both event and observation evidence."""
+    if mode not in ("latest", "as_of", "all_versions", "by_run") or (mode == "by_run" and not run_id):
+        raise DataError("版本模式无效或缺少采集任务 ID")
+    if (mode == "as_of" and not as_of) or (as_of is not None and as_of.utcoffset() is None):
+        raise DataError("as_of 查询需要含时区的时点")
+    if mode == "by_run" and as_of is not None:
+        raise DataError("by_run 与 as_of 不能同时使用")
+    pages = observations(storage, con, endpoint, symbol, source, as_of=as_of)
+    version3 = schema_version(con) >= 3
+    versions = {}
+    for page in pages:
+        if run_id and str(page["run_id"]) != str(run_id):
+            continue
+        params = json.loads(page["request_json"])["params"]
+        if adjustment and params.get("adjust") != adjustment:
+            continue
+        linked = storage.rows(con, """
+            SELECT n.* FROM api_record_observations o JOIN api_normalized_records n
+            USING (source, endpoint_id, symbol, record_key, content_hash)
+            WHERE o.raw_id = ? AND o.symbol = ?
+        """, (page["raw_id"], symbol)) if version3 else []
+        if not linked:
+            data = json.loads(page["response_json"], parse_float=Decimal)["data"]
+            records = normalize_page(endpoint, params, page["run_symbol"], data, page["fetched_at"])
+            for record in records:
+                target, key, _, _, _, _, _, digest, _ = record
+                if target == symbol:
+                    linked.extend(storage.rows(con, """
+                        SELECT * FROM api_normalized_records
+                        WHERE source = ? AND endpoint_id = ? AND symbol = ? AND record_key = ? AND content_hash = ?
+                    """, (source, endpoint, symbol, key, digest)))
+        for row in linked:
+            if as_of is not None:
+                timestamp = row["published_at"] if endpoint in (
+                    "income-statement", "balance-sheet", "cash-flow-statement", "stock-news"
+                ) else row["data_time"]
+                if timestamp is None or timestamp > as_of:
+                    continue
+                if endpoint in ("valuation", "sector-members", "quote", "auction"):
+                    # Snapshot visibility begins with the observation, regardless of upstream metadata.
+                    if page["fetched_at"] > as_of:
+                        continue
+            key = (row["record_key"], row["content_hash"])
+            if key not in versions:
+                versions[key] = {
+                    **row, "fields": json.loads(row["fields"]), "observations": [],
+                    "period_end": row["data_date"] if endpoint in (
+                        "income-statement", "balance-sheet", "cash-flow-statement", "financial-indicators"
+                    ) else None,
+                    "source_updated_at": None,
+                    "timestamp_semantics": "UPSTREAM_MAX_VALID_TIME" if endpoint == "valuation" else None,
+                    "verified_at": None,
+                }
+            versions[key]["observations"].append({
+                "run_id": page["run_id"], "raw_id": page["raw_id"], "fetched_at": page["fetched_at"],
+            })
+    rows = list(versions.values())
+    for row in rows:
+        row["observations"].sort(key=lambda item: (item["fetched_at"], str(item["raw_id"])))
+        row["first_seen_at"] = row["observations"][0]["fetched_at"]
+        row["last_confirmed_at"] = row["observations"][-1]["fetched_at"]
+        row["as_of"] = as_of
+    rows.sort(key=lambda row: (row["record_key"], row["last_confirmed_at"], row["content_hash"]), reverse=True)
+    if mode in ("latest", "as_of"):
+        unique = {}
+        for row in rows:
+            unique.setdefault(row["record_key"], row)
+        rows = list(unique.values())
+    return rows
+
+
+def calendar_quality(storage, con, source, start, end, *, as_of=None):
+    from .quality import assess_calendar, check_calendar_record, prior_year
+
+    spans = []
+    if schema_version(con) >= 3:
+        spans.extend(storage.rows(con, """
+            SELECT * FROM market_calendar_evidence
+            WHERE storage_permission = 'VERIFIED'
+              AND coverage_start <= ? AND coverage_end >= ?
+              AND (CAST(? AS TIMESTAMPTZ) IS NULL OR fetched_at <= ?)
+        """, (end, start, as_of, as_of)))
+    for page in observations(storage, con, "calendar", "A_SHARE", source, as_of=as_of):
+        data = json.loads(page["response_json"])["data"]
+        if data.get("timestamp") is None:
+            continue
+        updated = _stamp(data["timestamp"])
+        fetched = page["fetched_at"]
+        first = prior_year(fetched.astimezone(MARKET_TZ).date())
+        last = updated.date()
+        if updated > fetched or last < first:
+            continue
+        records = normalize_page("calendar", {}, "A_SHARE", data, fetched)
+        dates = [record[2] for record in records]
+        if not dates:
+            continue
+        check_calendar_record(first, last, dates)
+        spans.append({"source": source, "data_version": str(page["raw_id"]),
+                      "coverage_start": first, "coverage_end": last, "trade_dates": dates,
+                      "fetched_at": fetched, "source_updated_at": updated,
+                      "evidence_ref": str(page["raw_id"]), "storage_permission": "EXISTING_OBSERVATION"})
+    return assess_calendar(start, end, spans)
+
+
+def security_evidence(storage, con, symbol, start, end, *, as_of=None):
+    if schema_version(con) < 3:
+        return []
+    return storage.rows(con, """
+        SELECT * FROM security_status_evidence WHERE symbol = ? AND effective_start <= ?
+          AND effective_end >= ? AND (CAST(? AS TIMESTAMPTZ) IS NULL OR observed_at <= ?)
+        ORDER BY effective_start, observed_at, source, data_version, status
+    """, (symbol, end, start, as_of, as_of))
+
+
+def released_daily(storage, con, symbol, source, rows, as_of, *, adjust):
+    from .quality import release_cutoff
+
+    if schema_version(con) < 3:
+        return {}
+    raw_ids = list({row["observation_raw_id"] for row in rows if row.get("observation_raw_id")})
+    if not raw_ids:
+        return {}
+    stamps = storage.rows(con, """
+        SELECT e.*, r.fetched_at FROM daily_release_evidence e
+        JOIN api_raw_responses r USING (raw_id)
+        WHERE e.symbol = ? AND e.source = ? AND e.adjustment = ?
+          AND e.raw_id IN (SELECT unnest(?)) AND e.verified_at <= ?
+    """, (symbol, source, adjust, raw_ids, as_of))
+    releases = {(row["trade_date"], row["raw_id"]): row for row in stamps
+                if release_cutoff(row["trade_date"]) <= row["fetched_at"] <= row["verified_at"]}
+    return {row["trade_date"]: releases[(row["trade_date"], row["observation_raw_id"])]
+            for row in rows if (row["trade_date"], row.get("observation_raw_id")) in releases}
+
+
+def daily_quality(storage, con, symbol, source, adjust, start, end, as_of, *, version=None):
+    from .evidence import encode_evidence
+    from .quality import assess_daily
+
+    bars = daily_series(storage, con, symbol, source, adjust, start, end, version=version, as_of=as_of)
+    calendar = calendar_quality(storage, con, source, start, end, as_of=as_of)
+    security = security_evidence(storage, con, symbol, start, end, as_of=as_of)
+    selected_version = bars[0].get("data_version") if bars else version
+    raw_ids = {row["observation_raw_id"] for row in bars if row.get("observation_raw_id")}
+    pages = [page for page in observations(storage, con, "daily", symbol, source, as_of=as_of)
+             if page["raw_id"] in raw_ids]
+    series = {"run_id": selected_version, "adjustment": adjust,
+              "factor_version": None, "adjustment_base": None,
+              "observation_raw_ids": sorted(map(str, raw_ids)),
+              "generated_at": max((page["fetched_at"] for page in pages), default=None),
+              "request_windows": [{"start": _stamp(params["start"]).date(),
+                                   "end": _stamp(params["end"]).date()}
+                                  for page in pages
+                                  for params in [json.loads(page["request_json"])["params"]]],
+              "consistency": "SINGLE_RESPONSE" if len(raw_ids) == 1 else
+                             "NOT_APPLICABLE" if adjust == "none" else "UNVERIFIED"}
+    series["series_version"] = encode_evidence(series)[0] if selected_version and raw_ids else None
+    result = assess_daily(start, end, calendar, security, bars, adjust=adjust, series=series)
+    releases = released_daily(storage, con, symbol, source, bars, as_of, adjust=adjust)
+    result["release_evidence"] = [releases[day] for day in sorted(releases)]
+    result["release_pending_dates"] = [day for day in result["expected_dates"] if day not in releases]
+    result["formal_ready"] = (
+        result["coverage_status"] == "COMPLETE" and bool(result["expected_dates"])
+        and not result["release_pending_dates"] and series["consistency"] != "UNVERIFIED"
+    )
+    if result["formal_ready"]:
+        bars = [{**row, "quality_status": "VERIFIED"} if row["trade_date"] in releases else row
+                for row in bars]
+    return result, bars

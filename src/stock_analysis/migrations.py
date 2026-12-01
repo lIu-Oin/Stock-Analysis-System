@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from .models import DataError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 API_SCHEMA = """
 CREATE TABLE api_sync_runs (
@@ -45,6 +45,48 @@ CREATE VIEW financial_statements AS
     SELECT source, symbol, endpoint_id AS statement_type, data_date AS period_end,
            published_at, currency, fields, raw_id
     FROM api_normalized_records WHERE endpoint_id IN ('income-statement','balance-sheet','cash-flow-statement');
+"""
+
+
+QUALITY_SCHEMA = """
+CREATE TABLE market_calendar_evidence (
+    source VARCHAR NOT NULL, data_version VARCHAR NOT NULL,
+    coverage_start DATE NOT NULL, coverage_end DATE NOT NULL,
+    trade_dates DATE[] NOT NULL, fetched_at TIMESTAMPTZ NOT NULL,
+    evidence_ref VARCHAR NOT NULL, storage_permission VARCHAR NOT NULL,
+    CHECK (coverage_start <= coverage_end),
+    PRIMARY KEY (source, data_version)
+);
+CREATE TABLE security_status_evidence (
+    symbol VARCHAR NOT NULL, source VARCHAR NOT NULL, data_version VARCHAR NOT NULL,
+    effective_start DATE NOT NULL, effective_end DATE NOT NULL,
+    status VARCHAR NOT NULL CHECK (status IN ('TRADING', 'SUSPENDED', 'NOT_LISTED', 'DELISTED')),
+    observed_at TIMESTAMPTZ NOT NULL, evidence_ref VARCHAR NOT NULL,
+    CHECK (effective_start <= effective_end),
+    PRIMARY KEY (symbol, source, data_version, effective_start, status)
+);
+CREATE TABLE daily_release_evidence (
+    symbol VARCHAR NOT NULL, source VARCHAR NOT NULL, trade_date DATE NOT NULL,
+    adjustment VARCHAR NOT NULL CHECK (adjustment IN ('none', 'forward')),
+    raw_id UUID NOT NULL REFERENCES api_raw_responses(raw_id),
+    verified_at TIMESTAMPTZ NOT NULL, evidence_ref VARCHAR NOT NULL,
+    PRIMARY KEY (symbol, source, trade_date, adjustment, raw_id)
+);
+CREATE TABLE corporate_action_coverage (
+    symbol VARCHAR NOT NULL, source VARCHAR NOT NULL, data_version VARCHAR NOT NULL,
+    coverage_start DATE NOT NULL, coverage_end DATE NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL, evidence_ref VARCHAR NOT NULL,
+    CHECK (coverage_start <= coverage_end),
+    PRIMARY KEY (symbol, source, data_version)
+);
+CREATE TABLE api_record_observations (
+    raw_id UUID NOT NULL REFERENCES api_raw_responses(raw_id),
+    source VARCHAR NOT NULL, endpoint_id VARCHAR NOT NULL, symbol VARCHAR NOT NULL,
+    record_key VARCHAR NOT NULL, content_hash VARCHAR NOT NULL,
+    PRIMARY KEY (raw_id, source, endpoint_id, symbol, record_key, content_hash),
+    FOREIGN KEY (source, endpoint_id, symbol, record_key, content_hash)
+        REFERENCES api_normalized_records(source, endpoint_id, symbol, record_key, content_hash)
+);
 """
 
 
@@ -93,6 +135,13 @@ def schema_version(connection):
         connection.execute("SELECT record_key, content_hash, fields, raw_id FROM api_normalized_records LIMIT 0")
         connection.execute("SELECT run_id, page_key, status, raw_id FROM api_sync_checkpoints LIMIT 0")
     connection.execute("SELECT kind, data_version, payload FROM research_evidence LIMIT 0")
+    if versions[-1] >= 3:
+        required = {"market_calendar_evidence", "security_status_evidence",
+                    "daily_release_evidence", "api_record_observations", "corporate_action_coverage"}
+        if not required <= tables or history[2].get("migration_name") != "quality_evidence":
+            raise DataError("数据库 V3 迁移记录或表结构不完整")
+        if history[2].get("checksum") != sha256(QUALITY_SCHEMA.encode("utf-8")).hexdigest():
+            raise DataError("数据库 V3 迁移校验值不匹配")
     return versions[-1]
 
 
@@ -132,4 +181,11 @@ def migrate(connection, target=SCHEMA_VERSION):
             INSERT INTO market_schema_version(version, migration_name, checksum)
             VALUES (2, 'api_collection', ?)
         """, (sha256(API_SCHEMA.encode("utf-8")).hexdigest(),))
+        version = 2
+    if version == 2 and target >= 3:
+        connection.execute(QUALITY_SCHEMA)
+        connection.execute("""
+            INSERT INTO market_schema_version(version, migration_name, checksum)
+            VALUES (3, 'quality_evidence', ?)
+        """, (sha256(QUALITY_SCHEMA.encode("utf-8")).hexdigest(),))
     schema_version(connection)
