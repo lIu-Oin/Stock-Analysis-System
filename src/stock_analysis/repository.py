@@ -11,7 +11,7 @@ from .migrations import schema_version
 from .quality import snapshot_quality, utc_now
 
 
-def observations(storage, con, endpoint, symbol, source, *, as_of=None):
+def observations(storage, con, endpoint, symbol, source, *, as_of=None, include_reused=False):
     if schema_version(con) < 2:
         return []
     return storage.rows(con, """
@@ -24,17 +24,19 @@ def observations(storage, con, endpoint, symbol, source, *, as_of=None):
               OR (p.endpoint_id IN ('index-daily','sector-members')
                   AND json_extract_string(p.request_json, '$.params.thscode') = ?))
           AND runs.source = ?
-          AND p.status IN ('SUCCESS', 'EMPTY') AND r.run_id = p.run_id AND r.endpoint_id = p.endpoint_id
+          AND ((p.status IN ('SUCCESS', 'EMPTY') AND r.run_id = p.run_id)
+               OR (? AND p.status = 'REUSED'))
+          AND r.endpoint_id = p.endpoint_id
           AND r.http_status = 200 AND r.business_status = 0
-          AND (CAST(? AS TIMESTAMPTZ) IS NULL OR r.fetched_at <= ?)
+          AND (CAST(? AS TIMESTAMPTZ) IS NULL OR (r.fetched_at <= ? AND runs.started_at <= ?))
         ORDER BY runs.started_at DESC, p.run_id DESC, r.fetched_at DESC, r.raw_id DESC
-    """, (endpoint, symbol, symbol, symbol, source, as_of, as_of))
+    """, (endpoint, symbol, symbol, symbol, source, include_reused, as_of, as_of, as_of))
 
 
 def daily_series(storage, con, symbol, source, adjust, start, end, lookback=0,
                  *, version=None, as_of=None):
     pages = []
-    for page in observations(storage, con, "daily", symbol, source, as_of=as_of):
+    for page in observations(storage, con, "daily", symbol, source, as_of=as_of, include_reused=True):
         params = json.loads(page["request_json"])["params"]
         if params["adjust"] != adjust or (version and str(page["run_id"]) != version):
             continue
@@ -372,8 +374,9 @@ def daily_quality(storage, con, symbol, source, adjust, start, end, as_of, *, ve
     security = security_evidence(storage, con, symbol, start, end, as_of=as_of)
     selected_version = bars[0].get("data_version") if bars else version
     raw_ids = {row["observation_raw_id"] for row in bars if row.get("observation_raw_id")}
-    pages = [page for page in observations(storage, con, "daily", symbol, source, as_of=as_of)
-             if page["raw_id"] in raw_ids]
+    pages = [page for page in observations(storage, con, "daily", symbol, source, as_of=as_of,
+                                           include_reused=True)
+             if page["raw_id"] in raw_ids and str(page["run_id"]) == selected_version]
     series = {"run_id": selected_version, "adjustment": adjust,
               "factor_version": None, "adjustment_base": None,
               "observation_raw_ids": sorted(map(str, raw_ids)),

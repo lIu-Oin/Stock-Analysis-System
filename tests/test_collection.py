@@ -36,8 +36,8 @@ class CollectionTests(unittest.TestCase):
     def test_upgrade_preserves_existing_evidence_and_is_repeatable(self):
         self._legacy_v1()
         first = self.storage.freeze_evidence("fixture", self.symbol, "hithink", self.end, "B", {"value": 7})
-        self.assertEqual([row["version"] for row in self._upgrade()], [1, 2, 3])
-        self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2, 3])
+        self.assertEqual([row["version"] for row in self._upgrade()], [1, 2, 3, 4])
+        self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2, 3, 4])
         self.assertEqual(self.storage.read_evidence("fixture", self.symbol, "hithink", self.end,
                                                    first["data_version"]), first)
 
@@ -74,12 +74,13 @@ class CollectionTests(unittest.TestCase):
         sdk = Mock()
         sdk.resolve_api_key.return_value = "synthetic-placeholder-key"
         transport = sdk._session.return_value.get
-        transport.return_value = Mock(status_code=200, content=b'{"code":0,"data":{"amount":1.2300}}')
+        transport.return_value = Mock(status_code=200, headers={})
+        transport.return_value.iter_content.return_value = [b'{"code":0,"data":{"amount":1.2300}}']
         with patch("stock_analysis.providers.raw_hithink._load_sdk", return_value=(sdk, "test")):
-            self.assertIn("1.2300", fetch_raw("/endpoint", {})[2])
-            transport.return_value.content = b'{"code":0,"data":{"value":"synthetic-placeholder-key"}}'
+            self.assertIn("1.2300", fetch_raw("/api/endpoint", {})[2])
+            transport.return_value.iter_content.return_value = [b'{"code":0,"data":{"value":"synthetic-placeholder-key"}}']
             with self.assertRaisesRegex(ProviderError, "未保存"):
-                fetch_raw("/endpoint", {})
+                fetch_raw("/api/endpoint", {})
 
     def test_five_year_boundary_handles_leap_day(self):
         self.assertEqual(five_year_start(date(2024, 2, 29)), date(2019, 2, 28))

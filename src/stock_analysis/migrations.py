@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from .models import DataError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 API_SCHEMA = """
 CREATE TABLE api_sync_runs (
@@ -90,6 +90,20 @@ CREATE TABLE api_record_observations (
 """
 
 
+TASK_SCHEMA = """
+CREATE TABLE collection_task_definitions (
+    run_id UUID PRIMARY KEY, definition JSON NOT NULL, definition_hash VARCHAR NOT NULL,
+    plan_hash VARCHAR NOT NULL, schema_version INTEGER NOT NULL, normalizer_version INTEGER NOT NULL,
+    budget INTEGER NOT NULL, invocations INTEGER NOT NULL, resumed_at TIMESTAMPTZ, stop_reason VARCHAR
+);
+CREATE TABLE collection_attempts (
+    attempt_id UUID PRIMARY KEY, run_id UUID NOT NULL, page_key VARCHAR NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL, finished_at TIMESTAMPTZ, status VARCHAR NOT NULL,
+    diagnostics JSON, raw_id UUID REFERENCES api_raw_responses(raw_id)
+);
+"""
+
+
 def schema_version(connection):
     tables = {name for name, in connection.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
@@ -142,6 +156,12 @@ def schema_version(connection):
             raise DataError("数据库 V3 迁移记录或表结构不完整")
         if history[2].get("checksum") != sha256(QUALITY_SCHEMA.encode("utf-8")).hexdigest():
             raise DataError("数据库 V3 迁移校验值不匹配")
+    if versions[-1] >= 4:
+        if not {"collection_task_definitions", "collection_attempts"} <= tables:
+            raise DataError("数据库缺少 V4 采集任务表")
+        if (history[3].get("migration_name") != "collection_tasks" or
+                history[3].get("checksum") != sha256(TASK_SCHEMA.encode("utf-8")).hexdigest()):
+            raise DataError("数据库 V4 迁移校验值不匹配")
     return versions[-1]
 
 
@@ -188,4 +208,11 @@ def migrate(connection, target=SCHEMA_VERSION):
             INSERT INTO market_schema_version(version, migration_name, checksum)
             VALUES (3, 'quality_evidence', ?)
         """, (sha256(QUALITY_SCHEMA.encode("utf-8")).hexdigest(),))
+        version = 3
+    if version == 3 and target >= 4:
+        connection.execute(TASK_SCHEMA)
+        connection.execute("""
+            INSERT INTO market_schema_version(version, migration_name, checksum)
+            VALUES (4, 'collection_tasks', ?)
+        """, (sha256(TASK_SCHEMA.encode("utf-8")).hexdigest(),))
     schema_version(connection)

@@ -11,20 +11,12 @@ from uuid import UUID, uuid4
 from .evidence import encode_evidence
 from .migrations import SCHEMA_VERSION, migrate, schema_version
 from .models import MARKET_TZ, DailyPrice, DataError, MarketError, stock_code, validate_prices, validate_window
-from .providers.raw_hithink import fetch_raw
-from .queries import QUERIES, _index_code
+from .providers.raw_hithink import TransportError, classify, fetch_raw
+from .queries import _index_code
+from .endpoint_registry import REGISTRY, STATEMENTS, authorized_endpoints
 from .quality import release_cutoff, utc_now
 
-STATEMENTS = ("income-statement", "balance-sheet", "cash-flow-statement")
-ENDPOINTS = {
-    "calendar": "/api/a-share/calendar/trading-days",
-    "daily": "/api/a-share/prices/historical-batch",
-    "quote": "/api/a-share/prices/snapshot",
-    "corporate-actions": "/api/a-share/corporate-actions/adjustment-factors",
-    **{name: QUERIES[name][1] for name in (
-        "valuation", "auction", "financial-indicators", "index-daily", "sector-members", "stock-news", *STATEMENTS,
-    )},
-}
+ENDPOINTS = {name: entry.path for name, entry in REGISTRY.items()}
 
 
 def five_year_start(end):
@@ -44,7 +36,7 @@ def _stamp(value):
     return datetime.fromtimestamp(value / 1000, MARKET_TZ)
 
 
-def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward"), *, coherent_forward=False):
+def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("none", "forward"), *, coherent_forward=False, statement_period="quarterly"):
     for name in endpoints:
         if name == "calendar":
             yield name, {}
@@ -61,7 +53,7 @@ def collection_pages(symbol, start, end, endpoints, indices=(), adjustments=("no
                     params.update(interval="1d", start=_ms(start), end=_ms(end, time(23, 59, 59, 999000)))
                 yield name, params
         elif name in STATEMENTS:
-            yield name, {"thscode": symbol, "period": "quarterly",
+            yield name, {"thscode": symbol, "period": statement_period,
                          "start": _ms(start), "end": _ms(end, time(23, 59, 59, 999000))}
         elif name == "financial-indicators":
             for year in range(start.year, end.year + 1):
@@ -258,28 +250,85 @@ def _checkpoint(con, run_id, page_key, name, request, status, count, error, raw_
     """, (run_id, page_key, name, request, status, count, error, raw_id))
 
 
+class RequestBudget:
+    def __init__(self, fetch, limit, live):
+        self.fetch = fetch
+        self.remaining = limit
+        self.live = live
+
+    def __call__(self, path, params):
+        if self.remaining <= 0:
+            raise TransportError("BUDGET_EXHAUSTED", "本次运行的请求预算已用尽", attempts=0)
+        reserved = min(self.remaining, 3) if self.live else 1
+        try:
+            result = self.fetch(path, params, budget=reserved) if self.live else self.fetch(path, params)
+        except TransportError as exc:
+            self.remaining -= exc.diagnostics.get("attempts", 0)
+            raise
+        except (MarketError, OSError):
+            self.remaining -= reserved
+            raise
+        self.remaining -= getattr(result, "diagnostics", {}).get("attempts", reserved)
+        return result
+
+
+def _finish_attempt(con, attempt_id, status, diagnostics, raw_id=None):
+    con.execute("""
+        UPDATE collection_attempts SET finished_at = now(), status = ?, diagnostics = ?, raw_id = ?
+        WHERE attempt_id = ?
+    """, (status, json.dumps(diagnostics), raw_id, attempt_id))
+
+
 def _collect_page(storage, run_id, name, params, symbol, fetch):
     page_key, request = encode_evidence({"endpoint": name, "params": params})
-    with storage.connect_read_only() as con:
+    with storage.connect() as con, storage.transaction(con):
         previous = con.execute("""
             SELECT status FROM api_sync_checkpoints WHERE run_id = ? AND page_key = ?
         """, (run_id, page_key)).fetchone()
-        if previous and previous[0] in ("SUCCESS", "EMPTY"):
-            return
-    raw_id = None
-    try:
-        http, envelope, text, fetched_at = fetch(ENDPOINTS[name], params)
-        raw_id = uuid4()
-        code = envelope["code"]
-        with storage.connect() as con, storage.transaction(con):
+        if previous and previous[0] in ("SUCCESS", "EMPTY", "REUSED"):
+            return False, None
+        pending = con.execute("""
+            SELECT a.attempt_id, r.raw_id, r.http_status, r.response_json, r.fetched_at, a.diagnostics
+            FROM collection_attempts a JOIN api_raw_responses r USING (raw_id)
+            WHERE a.run_id = ? AND a.page_key = ? AND a.status = 'RAW_SAVED'
+            ORDER BY a.started_at DESC, a.attempt_id DESC LIMIT 1
+        """, (run_id, page_key)).fetchone()
+        if pending is None:
+            if fetch.remaining <= 0:
+                return False, "BUDGET_EXHAUSTED"
             con.execute("""
-                INSERT INTO api_raw_responses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (raw_id, run_id, name, request, http, code, text,
-                  sha256(text.encode("utf-8")).hexdigest(), fetched_at))
-        if http in (401, 403) or code in (2001, 2003, 2004):
-            status, error, records = "BLOCKED", f"HTTP {http} / 业务码 {code}", []
-        elif http != 200 or code != 0:
-            status, error, records = "FAILED", f"HTTP {http} / 业务码 {code}", []
+                UPDATE collection_attempts SET status = 'INTERRUPTED', finished_at = now()
+                WHERE run_id = ? AND page_key = ? AND status = 'RUNNING'
+            """, (run_id, page_key))
+            attempt_id = uuid4()
+            con.execute("""
+                INSERT INTO collection_attempts (attempt_id, run_id, page_key, started_at, status)
+                VALUES (?, ?, ?, now(), 'RUNNING')
+            """, (attempt_id, run_id, page_key))
+    raw_id = None
+    diagnostics = {}
+    try:
+        if pending:
+            attempt_id, raw_id, http, text, fetched_at, stored_diagnostics = pending
+            envelope = json.loads(text, parse_float=Decimal)
+            diagnostics = json.loads(stored_diagnostics)
+        else:
+            result = fetch(ENDPOINTS[name], params)
+            http, envelope, text, fetched_at = result
+            raw_id = uuid4()
+            diagnostics = getattr(result, "diagnostics", {})
+            with storage.connect() as con, storage.transaction(con):
+                con.execute("""
+                    INSERT INTO api_raw_responses VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (raw_id, run_id, name, request, http, envelope["code"], text,
+                      sha256(text.encode("utf-8")).hexdigest(), fetched_at))
+                _finish_attempt(con, attempt_id, "RAW_SAVED", diagnostics, raw_id)
+        code = envelope["code"]
+        category = classify(http, code)
+        diagnostics = {**diagnostics, "category": category, "http_status": http, "business_code": code}
+        if category != "SUCCESS":
+            status = "BLOCKED" if category in ("AUTH_FAILED", "PERMISSION_DENIED") else "FAILED"
+            error, records = category, []
         else:
             records = normalize_page(name, params, symbol, envelope["data"], fetched_at)
             status, error = ("SUCCESS" if records else "EMPTY"), None
@@ -289,31 +338,53 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
                     INSERT INTO api_normalized_records
                     VALUES ('hithink', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
                 """, [(name, *record, raw_id) for record in records])
-                if schema_version(con) >= 3:
-                    con.executemany("""
-                        INSERT INTO api_record_observations VALUES (?, 'hithink', ?, ?, ?, ?)
-                        ON CONFLICT DO NOTHING
-                    """, [(raw_id, name, record[0], record[1], record[7]) for record in records])
+                con.executemany("""
+                    INSERT INTO api_record_observations VALUES (?, 'hithink', ?, ?, ?, ?)
+                    ON CONFLICT DO NOTHING
+                """, [(raw_id, name, record[0], record[1], record[7]) for record in records])
             _checkpoint(con, run_id, page_key, name, request, status, len(records), error, raw_id)
+            _finish_attempt(con, attempt_id, status, diagnostics, raw_id)
     except (MarketError, KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
+        category = getattr(exc, "category", None)
+        if category is None:
+            category = ("DATA_CONFLICT" if isinstance(exc, DataError) and "冲突" in str(exc)
+                        else "UPSTREAM_ERROR" if isinstance(exc, MarketError) and not isinstance(exc, DataError)
+                        else "SCHEMA_MISMATCH")
+        status = "BLOCKED" if category in ("AUTH_FAILED", "PERMISSION_DENIED", "SDK_UNAVAILABLE") else "FAILED"
+        diagnostics = {**diagnostics, **getattr(exc, "diagnostics", {}), "category": category}
         with storage.connect() as con, storage.transaction(con):
-            _checkpoint(con, run_id, page_key, name, request, "FAILED", None,
-                        type(exc).__name__, raw_id)
+            _checkpoint(con, run_id, page_key, name, request, status, None, category, raw_id)
+            _finish_attempt(con, attempt_id, status, diagnostics, raw_id)
+    return pending is None, category
 
 
 def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pages=20,
-                  run_id=None, fetch=None, adjustments=("none", "forward"), clock=utc_now):
+                  run_id=None, fetch=None, adjustments=("none", "forward"), clock=utc_now,
+                  request_budget=100, refresh=False, statement_period="quarterly", dry_run=False):
     if not 1 <= news_pages <= 20:
         raise DataError("每次新闻采集须限制为 1 至 20 页")
     if not adjustments or not set(adjustments) <= {"none", "forward"}:
         raise DataError("采集复权口径无效")
-    if fetch is None:
-        fetch = fetch_raw
+    if statement_period not in ("quarterly", "annual"):
+        raise DataError("财报口径须为年度或季度")
+    if dry_run:
+        if run_id is not None:
+            raise DataError("dry-run 规划新任务；已有任务请使用 collection-status 回读")
+        return plan_collection(storage, symbol, start, end, endpoints, indices=indices,
+                               news_pages=news_pages, request_budget=request_budget, refresh=refresh,
+                               adjustments=adjustments, statement_period=statement_period, clock=clock)
+    if type(request_budget) is not int or not 1 <= request_budget <= 500:
+        raise DataError("请求预算须为 1 至 500")
+    live = fetch is None
+    if live and set(endpoints) - authorized_endpoints():
+        raise DataError("BLOCKED：存在未核验保存许可的端点")
+    runner = RequestBudget(fetch_raw if live else fetch, request_budget, live)
     with storage.collection_lock():
-        return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments, clock)
+        return _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id,
+                              runner, adjustments, clock, request_budget, refresh, live, statement_period)
 
 
-def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments, clock):
+def _validate_scope(symbol, start, end, endpoints, indices, clock):
     symbol = stock_code(symbol)
     validate_window(start, end)
     if not endpoints or not set(endpoints) <= ENDPOINTS.keys():
@@ -327,57 +398,221 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
     indices = tuple(dict.fromkeys(_index_code(code) for code in indices))
     if set(endpoints).intersection(("index-daily", "sector-members")) and not 1 <= len(indices) <= 5:
         raise DataError("板块和指数采集须显式指定 1 至 5 个上下文代码")
+    return symbol, indices, now
+
+
+def _cached_page(storage, con, endpoint, params, request, symbol, now):
+    if endpoint == "stock-news":
+        return None
+    # Explicitly shared requests have no security-specific scope.
+    shared = endpoint in ("calendar", "index-daily", "sector-members")
+    if schema_version(con) < 3:
+        return None
+    row = con.execute("""
+        SELECT raw.raw_id, p.row_count, raw.fetched_at
+        FROM api_sync_checkpoints p JOIN api_raw_responses raw USING (raw_id)
+        JOIN api_sync_runs r ON r.run_id = p.run_id
+        WHERE p.endpoint_id = ? AND p.request_json = ? AND p.status = 'SUCCESS'
+          AND raw.http_status = 200 AND raw.business_status = 0 AND raw.fetched_at <= ?
+          AND r.source = 'hithink' AND (? OR r.symbol = ?)
+        ORDER BY raw.fetched_at DESC, raw.raw_id DESC LIMIT 1
+    """, (endpoint, request, now, shared, symbol)).fetchone()
+    if not row:
+        return None
+    age = now - row[2]
+    if endpoint == "daily":
+        from .repository import daily_quality
+
+        start, end = _stamp(params["start"]).date(), _stamp(params["end"]).date()
+        coverage, _ = daily_quality(storage, con, symbol, "hithink", params["adjust"], start, end, now)
+        if not coverage["formal_ready"] or str(row[0]) not in coverage["series"]["observation_raw_ids"]:
+            return None
+        if params["adjust"] == "forward":
+            changed = con.execute("""
+                SELECT count(*) FROM api_normalized_records n JOIN api_raw_responses raw USING (raw_id)
+                WHERE n.endpoint_id = 'corporate-actions' AND n.symbol = ?
+                  AND raw.fetched_at > ? AND n.data_date >= ? AND raw.fetched_at <= ?
+            """, (symbol, row[2], start, now)).fetchone()[0]
+            if changed:
+                return None
+        return row[:2]
+    seconds = {"calendar": 3600, "quote": 300, "auction": 60, "valuation": 300,
+               "sector-members": 3600, "index-daily": 3600, "corporate-actions": 86400}
+    if endpoint in ("quote", "auction", "valuation", "sector-members"):
+        data_time = con.execute("""
+            SELECT min(n.data_time) FROM api_record_observations o JOIN api_normalized_records n
+            USING (source, endpoint_id, symbol, record_key, content_hash) WHERE o.raw_id = ?
+        """, (row[0],)).fetchone()[0]
+        if data_time is None or not 0 <= (now - data_time).total_seconds() <= seconds[endpoint]:
+            return None
+    return row[:2] if age.total_seconds() <= seconds.get(endpoint, 86400) else None
+
+
+def _incremental_pages(storage, con, pages, symbol, now):
+    """Keep verified unadjusted prefixes. Forward series remain a single request."""
+    for endpoint, params in pages:
+        if endpoint != "daily" or params["adjust"] != "none":
+            yield endpoint, params
+            continue
+        remaining = params.copy()
+        while remaining["start"] < remaining["end"]:
+            candidates = con.execute("""
+                SELECT p.request_json, json_extract(p.request_json, '$.params.end')::BIGINT AS stop
+                FROM api_sync_checkpoints p JOIN api_sync_runs r USING (run_id)
+                WHERE p.endpoint_id = 'daily' AND p.status = 'SUCCESS'
+                  AND r.symbol = ? AND r.source = 'hithink'
+                  AND json_extract_string(p.request_json, '$.params.adjust') = 'none'
+                  AND json_extract(p.request_json, '$.params.start')::BIGINT = ?
+                  AND json_extract(p.request_json, '$.params.end')::BIGINT < ?
+                GROUP BY 1, 2 ORDER BY stop DESC
+            """, (symbol, remaining["start"], remaining["end"])).fetchall()
+            for request, _ in candidates:
+                prefix = json.loads(request)["params"]
+                if _cached_page(storage, con, endpoint, prefix, request, symbol, now):
+                    yield endpoint, prefix
+                    remaining["start"] = _ms(_stamp(prefix["end"]).date() + timedelta(days=1))
+                    break
+            else:
+                break
+        if remaining["start"] <= remaining["end"]:
+            yield endpoint, remaining
+
+
+def plan_collection(storage, symbol, start, end, endpoints, *, indices, news_pages, request_budget,
+                    refresh, adjustments, statement_period, clock):
+    from contextlib import nullcontext
+
+    if type(request_budget) is not int or not 1 <= request_budget <= 500:
+        raise DataError("请求预算须为 1 至 500")
+    symbol, indices, now = _validate_scope(symbol, start, end, endpoints, indices, clock)
+    allowed = authorized_endpoints()
+    pages = []
+    context = storage.connect_read_only() if storage.path.exists() else nullcontext(None)
+    with context as con:
+        requested = collection_pages(symbol, start, end, dict.fromkeys(endpoints), indices,
+                                     adjustments, coherent_forward=True, statement_period=statement_period)
+        if con is not None and not refresh and schema_version(con) >= 3:
+            requested = _incremental_pages(storage, con, requested, symbol, now)
+        for name, params in requested:
+            _, request = encode_evidence({"endpoint": name, "params": params})
+            reusable = con is not None and not refresh and _cached_page(storage, con, name, params, request, symbol, now)
+            pages.append({"endpoint": name, "params": params, "decision": "REUSE" if reusable else "REQUEST",
+                          "coverage_status": "UNVERIFIED", "authorization": "DECLARED" if name in allowed else "BLOCKED"})
+    minimum = sum(page["decision"] == "REQUEST" for page in pages)
+    potential = minimum + (news_pages - 1 if "stock-news" in endpoints else 0)
+    return {"status": "DRY_RUN", "symbol": symbol, "start": start, "end": end, "pages": pages,
+            "request_pages": minimum, "potential_pages": potential, "max_http_attempts": min(request_budget, 3 * potential),
+            "budget_insufficient": minimum > request_budget, "request_budget": request_budget,
+            "blocked_endpoints": sorted(set(endpoints) - allowed),
+            "scope": "explicit_single_security", "refresh": refresh}
+
+
+def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, run_id, fetch, adjustments, clock, request_budget, refresh, live, statement_period):
+    symbol, indices, now = _validate_scope(symbol, start, end, endpoints, indices, clock)
     plan = (symbol, start, end, dict.fromkeys(endpoints), indices, adjustments)
-    pages = list(collection_pages(*plan, coherent_forward=True))
+    pages = list(collection_pages(*plan, coherent_forward=True, statement_period=statement_period))
     if not pages:
         raise DataError("范围内没有可请求的页面")
     page_keys = [(name, *encode_evidence({"endpoint": name, "params": params})) for name, params in pages]
+    definition = {"symbol": symbol, "start": start, "end": end, "endpoints": sorted(set(endpoints)),
+                  "indices": sorted(indices), "adjustments": sorted(set(adjustments)),
+                  "refresh": refresh, "transport": "live" if live else "fixture", "statement_period": statement_period}
+    definition_hash, definition_json = encode_evidence(definition)
+    plan_hash, _ = encode_evidence(sorted(key for _, key, _ in page_keys))
     run_id = UUID(str(run_id)) if run_id else uuid4()
     with storage.connect() as con, storage.transaction(con):
-        if con.execute("""
-            SELECT count(*) FROM information_schema.tables WHERE table_name = 'api_sync_runs'
-        """).fetchone()[0] != 1:
-            raise DataError("请先在备份并验收后的数据库运行 migrate-db")
+        version = schema_version(con)
+        if version < 4:
+            raise DataError("采集执行需要显式迁移至 schema V4")
+        stored = con.execute("""
+            SELECT definition_hash, plan_hash FROM collection_task_definitions WHERE run_id = ?
+        """, (run_id,)).fetchone()
+        if stored and stored[0] != definition_hash:
+            raise DataError("续传须使用相同证券、窗口、端点和采集配置")
         previous = con.execute("SELECT symbol FROM api_sync_runs WHERE run_id = ?", (run_id,)).fetchone()
         if previous:
             existing = set()
+            stored_pages = []
             for key, endpoint, request in con.execute("""
                 SELECT page_key, endpoint_id, request_json FROM api_sync_checkpoints WHERE run_id = ?
             """, (run_id,)).fetchall():
-                if endpoint != "stock-news" or json.loads(request)["params"]["offset"] == "first":
+                params = json.loads(request)["params"]
+                if key != encode_evidence({"endpoint": endpoint, "params": params})[0]:
+                    raise DataError("任务检查点的请求键与请求参数不一致")
+                if endpoint != "stock-news" or params["offset"] == "first":
                     existing.add(key)
-            if existing != {page_key for _, page_key, _ in page_keys}:
-                legacy_pages = list(collection_pages(*plan))
+                    stored_pages.append((endpoint, params))
+            if stored:
+                if stored[1] != encode_evidence(sorted(existing))[0]:
+                    raise DataError("任务检查点与原请求计划不一致")
+                priority = {name: order for order, name in enumerate(dict.fromkeys(endpoints))}
+                pages = sorted(stored_pages, key=lambda page: (priority[page[0]], page[1].get("start", 0)))
+            elif existing != {page_key for _, page_key, _ in page_keys}:
+                legacy_pages = list(collection_pages(*plan, statement_period=statement_period))
                 legacy_keys = {encode_evidence({"endpoint": name, "params": params})[0]
                                for name, params in legacy_pages}
                 if existing == legacy_keys:
                     pages = legacy_pages
                 else:
                     raise DataError("续传须使用相同证券、窗口和端点")
+            if not stored and any(REGISTRY[name].snapshot_only or name in ("calendar", "stock-news")
+                                  for name in endpoints):
+                raise DataError("旧任务没有可核验的原始请求窗口，请新建任务")
             if previous[0] != symbol:
                 raise DataError("续传须使用相同证券、窗口和端点")
         else:
+            if not refresh:
+                pages = list(_incremental_pages(storage, con, pages, symbol, now))
+                page_keys = [(name, *encode_evidence({"endpoint": name, "params": params})) for name, params in pages]
+                plan_hash = encode_evidence(sorted(key for _, key, _ in page_keys))[0]
             con.execute("""
                 INSERT INTO api_sync_runs (run_id, source, symbol, started_at, status)
                 VALUES (?, 'hithink', ?, ?, 'RUNNING')
             """, (run_id, symbol, now))
-            for name, page_key, request in page_keys:
-                _checkpoint(con, run_id, page_key, name, request, "PENDING", None, None, None)
+            for (name, page_key, request), (_, params) in zip(page_keys, pages):
+                cached = None if refresh else _cached_page(storage, con, name, params, request, symbol, now)
+                if cached:
+                    _checkpoint(con, run_id, page_key, name, request, "REUSED", cached[1], None, cached[0])
+                else:
+                    _checkpoint(con, run_id, page_key, name, request, "PENDING", None, None, None)
+        if stored:
+            con.execute("""
+                UPDATE collection_task_definitions SET budget = ?, invocations = invocations + 1, resumed_at = ?, stop_reason = NULL
+                WHERE run_id = ?
+            """, (request_budget, now, run_id))
+            con.execute("UPDATE api_sync_runs SET status = 'RUNNING', finished_at = NULL WHERE run_id = ?", (run_id,))
+        else:
+            con.execute("""
+                INSERT INTO collection_task_definitions VALUES (?, ?, ?, ?, ?, 1, ?, 1, NULL, NULL)
+            """, (run_id, definition_json, definition_hash, plan_hash, version, request_budget))
     news_truncated = False
+    global_block = False
+    stop_reason = None
     for name, params in pages:
         if name == "stock-news":
-            news_truncated = _collect_news(storage, run_id, params, symbol, fetch, news_pages)
+            news_truncated, category = _collect_news(storage, run_id, params, symbol, fetch, news_pages)
+            if news_truncated:
+                stop_reason = category or "NEWS_PAGE_BUDGET"
         else:
-            _collect_page(storage, run_id, name, params, symbol, fetch)
+            _, category = _collect_page(storage, run_id, name, params, symbol, fetch)
+        if category in ("AUTH_FAILED", "SDK_UNAVAILABLE"):
+            stop_reason = category
+            global_block = True
+            break
+        if category in ("BUDGET_EXHAUSTED", "RATE_LIMITED"):
+            stop_reason = category
+            break
     with storage.connect() as con, storage.transaction(con):
         result = collection_status(storage, con, run_id, include_quality=False)
         statuses = {page["status"] for page in result["pages"]}
-        if statuses == {"BLOCKED"}:
+        if global_block or statuses == {"BLOCKED"}:
             status = "BLOCKED"
-        elif not statuses.intersection({"SUCCESS", "EMPTY"}):
-            status = "FAILED"
+        elif not statuses.intersection({"SUCCESS", "EMPTY", "REUSED"}):
+            status = "PARTIAL" if "PENDING" in statuses else "FAILED"
         else:
-            status = "PARTIAL" if news_truncated or statuses - {"SUCCESS", "EMPTY"} else "COMPLETE_REQUESTS"
+            status = "PARTIAL" if news_truncated or statuses - {"SUCCESS", "EMPTY", "REUSED"} else "COMPLETE_REQUESTS"
+        con.execute("UPDATE collection_task_definitions SET stop_reason = ? WHERE run_id = ?",
+                    (stop_reason, run_id))
         finished_at = clock()
         con.execute("UPDATE api_sync_runs SET status = ?, finished_at = ? WHERE run_id = ?",
                     (status, finished_at, run_id))
@@ -386,18 +621,32 @@ def _collect_stock(storage, symbol, start, end, endpoints, indices, news_pages, 
 
 def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
     seen = set()
-    for _ in range(page_limit):
+    new_requests = 0
+    while True:
         cursor = params["offset"]
         if cursor in seen:
-            return True
+            return True, "CURSOR_REPEAT"
         seen.add(cursor)
         page_key, request = encode_evidence({"endpoint": "stock-news", "params": params})
         with storage.connect() as con, storage.transaction(con):
+            previous = con.execute("""
+                SELECT status FROM api_sync_checkpoints WHERE run_id = ? AND page_key = ?
+            """, (run_id, page_key)).fetchone()
+            recoverable = con.execute("""
+                SELECT 1 FROM collection_attempts WHERE run_id = ? AND page_key = ? AND status = 'RAW_SAVED'
+            """, (run_id, page_key)).fetchone()
+            if not recoverable and (not previous or previous[0] not in ("SUCCESS", "EMPTY")) and new_requests >= page_limit:
+                return True, None
             con.execute("""
                 INSERT INTO api_sync_checkpoints (run_id, page_key, endpoint_id, request_json, status)
                 VALUES (?, ?, 'stock-news', ?, 'PENDING') ON CONFLICT DO NOTHING
             """, (run_id, page_key, request))
-        _collect_page(storage, run_id, "stock-news", params, symbol, fetch)
+        contacted, category = _collect_page(storage, run_id, "stock-news", params, symbol, fetch)
+        new_requests += int(contacted)
+        if category not in (None, "SUCCESS"):
+            if cursor != "first" and category == "REQUEST_REJECTED":
+                return True, "CURSOR_REJECTED_START_NEW_TASK"
+            return True, category
         with storage.connect_read_only() as con:
             row = con.execute("""
                 SELECT raw.response_json FROM api_sync_checkpoints page
@@ -405,12 +654,13 @@ def _collect_news(storage, run_id, params, symbol, fetch, page_limit):
                 WHERE page.run_id = ? AND page.page_key = ? AND page.status IN ('SUCCESS', 'EMPTY')
             """, (run_id, page_key)).fetchone()
         if not row:
-            return False
+            return False, None
         data = json.loads(row[0])["data"]
         if not data["has_more"]:
-            return False
+            return False, None
+        if not data["items"]:
+            return True, "CURSOR_EMPTY"
         params = {**params, "offset": data["offset"]}
-    return True
 
 
 def collection_status(storage, con, run_id, *, include_quality=True, as_of=None):
@@ -423,6 +673,18 @@ def collection_status(storage, con, run_id, *, include_quality=True, as_of=None)
     """, (run_id,))
     for page in pages:
         page["request_json"] = json.loads(page["request_json"])
+    tasks = storage.rows(con, """
+        SELECT * FROM collection_task_definitions WHERE run_id = ?
+    """, (run_id,)) if schema_version(con) >= 4 else []
+    attempts = storage.rows(con, """
+        SELECT attempt_id, page_key, status, started_at, finished_at, diagnostics, raw_id
+        FROM collection_attempts WHERE run_id = ? ORDER BY started_at, attempt_id
+    """, (run_id,)) if tasks and include_quality else []
+    if tasks:
+        tasks[0]["definition"] = json.loads(tasks[0]["definition"])
+    for attempt in attempts:
+        if attempt["diagnostics"]:
+            attempt["diagnostics"] = json.loads(attempt["diagnostics"])
     task_coverage = []
     if include_quality:
         from .repository import daily_quality
@@ -437,12 +699,21 @@ def collection_status(storage, con, run_id, *, include_quality=True, as_of=None)
                 "endpoint_id": endpoint, "adjustment": adjust,
                 "successful_pages": sum(page["status"] == "SUCCESS" for page in selected),
                 "empty_pages": sum(page["status"] == "EMPTY" for page in selected),
-                "unfinished_pages": sum(page["status"] not in ("SUCCESS", "EMPTY") for page in selected),
+                "reused_pages": sum(page["status"] == "REUSED" for page in selected),
+                "unfinished_pages": sum(page["status"] not in ("SUCCESS", "EMPTY", "REUSED") for page in selected),
                 "observed_records": sum(page["row_count"] or 0 for page in selected
                                         if page["status"] == "SUCCESS"),
                 "coverage_status": "UNVERIFIED",
             }
             if endpoint == "stock-news":
+                published = con.execute("""
+                    SELECT min(n.published_at), max(n.published_at)
+                    FROM api_sync_checkpoints p JOIN api_record_observations o ON o.raw_id = p.raw_id
+                    JOIN api_normalized_records n ON n.source = o.source AND n.endpoint_id = o.endpoint_id
+                      AND n.symbol = o.symbol AND n.record_key = o.record_key AND n.content_hash = o.content_hash
+                    WHERE p.run_id = ? AND p.endpoint_id = 'stock-news' AND p.status = 'SUCCESS'
+                """, (run_id,)).fetchone() if tasks else (None, None)
+                coverage["earliest_publication"], coverage["latest_publication"] = published
                 last = con.execute("""
                     SELECT json_extract(r.response_json, '$.data.has_more')
                     FROM api_sync_checkpoints p JOIN api_raw_responses r USING (raw_id)
@@ -453,7 +724,13 @@ def collection_status(storage, con, run_id, *, include_quality=True, as_of=None)
                 terminal = last and last[0] == "false" and not coverage["unfinished_pages"]
                 coverage["pagination_status"] = ("TERMINAL" if terminal else "INCOMPLETE"
                                                  if coverage["observed_records"] else "UNKNOWN")
-                coverage["coverage_status"] = "PARTIAL" if coverage["pagination_status"] == "INCOMPLETE" else "UNVERIFIED"
+                if coverage["pagination_status"] == "INCOMPLETE":
+                    coverage["coverage_status"] = "PARTIAL"
+                elif terminal and published[0] and (
+                    published[0].astimezone(MARKET_TZ).date() >
+                    date.fromisoformat(tasks[0]["definition"]["start"])
+                ):
+                    coverage["coverage_status"] = "SOURCE_LIMITED"
             if endpoint in (*STATEMENTS, "financial-indicators"):
                 coverage["requested_periods"] = sorted({
                     f"{params['report']}" if "report" in params else
@@ -480,7 +757,8 @@ def collection_status(storage, con, run_id, *, include_quality=True, as_of=None)
         )
         GROUP BY n.endpoint_id, n.adjustment ORDER BY n.endpoint_id, n.adjustment
     """, (runs[0]["symbol"], run_id))
-    return {**runs[0], "pages": pages, "task_coverage": task_coverage, "database_coverage": dates}
+    return {**runs[0], "pages": pages, "task_coverage": task_coverage, "database_coverage": dates,
+            "task_definition": tasks[0] if tasks else None, "attempts": attempts}
 
 
 def migrate_database(storage, *, backup=None, authorized=False):

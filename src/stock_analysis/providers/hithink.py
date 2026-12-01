@@ -100,31 +100,33 @@ class HiThinkProvider:
         return {"version": sdk_version, "commit": SDK_COMMIT}
 
     def _request(self, operation: str, function: str, *args, **kwargs):
+        from .raw_hithink import fetch_raw
+
+        if function == "_get":
+            endpoint, params = args
+        elif function == "tickers_search":
+            endpoint = "/api/meta/tickers/search"
+            params = {"q": args[0], "limit": kwargs["limit"], "asset_type": kwargs["asset_type"]}
+        else:
+            endpoint = "/api/a-share/prices/historical-batch"
+            params = {"thscodes": ",".join(args[0]), "start": args[1], "end": args[2], **kwargs}
         sdk, _ = _load_sdk()
-        try:
-            configured = bool(sdk.resolve_api_key())
-        except (RuntimeError, OSError, UnicodeError):
-            raise ProviderError("无法读取同花顺用户级凭据文件，请检查文件格式和访问权限") from None
-        if not configured:
-            raise ProviderError("未配置同花顺 API Key，请设置 HITHINK_FINANCE_API_KEY 或用户级 credentials.env")
-        try:
-            return getattr(sdk, function)(*args, **kwargs)
-        except sdk.FuyaoApiError as exc:
-            code = exc.code if type(exc.code) is int else "未知"
-            reason = BUSINESS_ERRORS.get(code, "未识别的业务错误")
-            raise ProviderError(f"同花顺{operation}失败（{reason}，业务码 {code}）") from None
-        except Exception as exc:
-            # SDK / HTTP 异常可能携带上游原文，统一返回脱敏信息。
-            raise ProviderError(f"同花顺{operation}失败（{type(exc).__name__}）") from None
+        http, envelope, text, _ = fetch_raw(endpoint, params, sdk=sdk)
+        code = envelope["code"]
+        if http != 200 or code != 0:
+            reason = BUSINESS_ERRORS.get(code, "未识别的上游错误")
+            raise ProviderError(f"同花顺{operation}失败（{reason}，HTTP {http}，业务码 {code}）")
+        return json.loads(text)["data"]
 
     def search_symbol(self, query: str, limit: int = 10) -> list[StockInfo]:
         query = query.strip()
         if not query or not 1 <= limit <= 50:
             raise DataError("搜索词不能为空，结果上限为 1 至 50")
-        rows = _rows(self._request(
+        data = self._request(
             "股票检索", "tickers_search", query, limit=limit,
-            asset_type="a-share", use_cache=False, remote=True,
-        ))
+            asset_type="a-share",
+        )
+        rows = _rows(data["item"])
         updated_at = datetime.now(timezone.utc)
         try:
             result = {}

@@ -42,7 +42,7 @@ class StageTwoTests(unittest.TestCase):
             body = {"code": 0, "data": factory(endpoint, params)}
             return 200, body, json.dumps(body), at
         return collect_stock(self.storage, self.symbol, start or self.day, end or self.day, endpoints,
-                             fetch=fetch, clock=lambda: at, adjustments=adjustments, run_id=run_id)
+                             fetch=fetch, clock=lambda: at, adjustments=adjustments, run_id=run_id, refresh=True)
 
     def daily(self, days, price=10, **fields):
         def response(_, params):
@@ -300,7 +300,7 @@ class StageTwoTests(unittest.TestCase):
             with self.assertRaises(duckdb.Error):
                 migrate_database(self.storage, **plan)
         self.assertEqual(self.storage.path.read_bytes(), backup.read_bytes())
-        self.assertEqual([row["version"] for row in migrate_database(self.storage, **plan)], [1, 2, 3])
+        self.assertEqual([row["version"] for row in migrate_database(self.storage, **plan)], [1, 2, 3, 4])
         with self.storage.connect_read_only() as con:
             self.assertEqual(con.execute("SELECT name FROM stock_info").fetchall(), [("fixture",)])
         self.assertEqual(MarketStorage(backup).initialize(), (False, 2))

@@ -69,6 +69,10 @@ def _parser():
     collect.add_argument("--index", action="append", default=[], help="显式指定关联板块或指数，最多五个")
     collect.add_argument("--news-pages", type=int, default=20, help="个股新闻每次最多请求 1 至 20 页")
     collect.add_argument("--resume", type=UUID)
+    collect.add_argument("--dry-run", action="store_true")
+    collect.add_argument("--refresh", action="store_true")
+    collect.add_argument("--request-budget", type=int, default=100)
+    collect.add_argument("--statement-period", choices=("annual", "quarterly"), default="quarterly")
     collection = commands.add_parser("collection-status", help="回读采集任务和页面检查点")
     collection.add_argument("run_id", type=UUID)
     collected = commands.add_parser("collected-data", help="从 DuckDB 回读规范化采集记录")
@@ -169,7 +173,7 @@ def main(argv=None):
         mode = args.mode or settings.mode
         storage = MarketStorage(args.db if args.db is not None else settings.database)
         online = getattr(args, "online", False)
-        if mode == "offline" and (online or args.command == "collect-stock"):
+        if mode == "offline" and (online or (args.command == "collect-stock" and not args.dry_run)):
             raise DataError("离线模式禁止联网采集或鉴权")
         remote = mode != "offline" and (args.command in QUERIES or args.command in (
             "search", "quote", "sync", "prepare-research", "prepare-sector",
@@ -187,8 +191,9 @@ def main(argv=None):
         elif args.command == "collect-stock":
             result = collect_stock(storage, args.symbol, args.start or five_year_start(args.end),
                                    args.end, args.endpoint, indices=args.index, news_pages=args.news_pages,
-                                   run_id=args.resume)
-            exit_code = int(result["status"] != "COMPLETE_REQUESTS")
+                                   run_id=args.resume, dry_run=args.dry_run, request_budget=args.request_budget,
+                                   refresh=args.refresh, statement_period=args.statement_period)
+            exit_code = int(result["status"] not in ("COMPLETE_REQUESTS", "DRY_RUN"))
         elif args.command == "collection-status":
             with storage.connect_read_only() as con:
                 result = collection_status(storage, con, args.run_id)

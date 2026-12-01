@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import date
 from unittest.mock import Mock, patch
@@ -13,6 +14,13 @@ class FakeApiError(Exception):
         self.code = code
 
 
+def sdk_response(sdk, payload, code=0, http=200):
+    response = Mock(status_code=http, headers={})
+    response.iter_content.return_value = [json.dumps({"code": code, "data": payload}).encode()]
+    sdk._session.return_value.get.return_value = response
+    return sdk._session.return_value.get
+
+
 class HiThinkProviderTests(unittest.TestCase):
     def test_client_only_queries_fail_before_loading_sdk(self):
         with patch("stock_analysis.providers.hithink._load_sdk") as load_sdk:
@@ -25,12 +33,13 @@ class HiThinkProviderTests(unittest.TestCase):
     def test_public_query_uses_sdk_credential_resolver(self):
         sdk = Mock()
         sdk.resolve_api_key.return_value = "test-only-placeholder"
-        sdk._get.return_value = {"item": []}
+        get = sdk_response(sdk, {"item": []})
         with patch("stock_analysis.providers.hithink._load_sdk", return_value=(sdk, "test")):
             result = HiThinkProvider().query("market-quotes", {"limit": 1})
         self.assertEqual(result.data, {"item": []})
         sdk.resolve_api_key.assert_called_once_with()
-        sdk._get.assert_called_once_with("/api/a-share/prices/snapshot", {"limit": 1})
+        self.assertEqual(get.call_args.args, ("https://fuyao.aicubes.cn/api/a-share/prices/snapshot",))
+        self.assertEqual(get.call_args.kwargs["params"], {"limit": 1})
 
     def test_missing_and_unreadable_credentials_do_not_call_api(self):
         sdk = Mock()
@@ -42,21 +51,21 @@ class HiThinkProviderTests(unittest.TestCase):
             with self.assertRaisesRegex(ProviderError, "无法读取") as error:
                 HiThinkProvider().query("market-quotes", {})
         self.assertNotIn("private credential path", str(error.exception))
-        sdk._get.assert_not_called()
+        sdk._session.assert_not_called()
 
     def test_index_daily_sends_explicit_interval(self):
         sdk = Mock()
         sdk.resolve_api_key.return_value = "test-only-placeholder"
-        sdk._get.return_value = {"item": []}
+        get = sdk_response(sdk, {"item": []})
         day = date(2025, 1, 6)
         with patch("stock_analysis.providers.hithink._load_sdk", return_value=(sdk, "test")):
             HiThinkProvider().query("index-daily", {"thscode": "000001.SH", "start": day, "end": day})
-        self.assertEqual(sdk._get.call_args.args[1]["interval"], "1d")
+        self.assertEqual(get.call_args.kwargs["params"]["interval"], "1d")
 
     def test_business_permission_error_is_categorized_and_redacted(self):
         sdk = Mock(FuyaoApiError=FakeApiError)
         sdk.resolve_api_key.return_value = "test-only-placeholder"
-        sdk._get.side_effect = FakeApiError(2004)
+        sdk_response(sdk, {"message": "upstream text"}, code=2004)
         with patch("stock_analysis.providers.hithink._load_sdk", return_value=(sdk, "test")):
             with self.assertRaisesRegex(ProviderError, "未获接口授权.*2004") as error:
                 HiThinkProvider().query("market-quotes", {})

@@ -150,7 +150,7 @@ class MarketService:
                         from .collection import collect_stock
 
                         result = collect_stock(self.storage, symbol, start, effective_end, ["daily"],
-                                               adjustments=(adjust,), clock=self.clock)
+                                               adjustments=(adjust,), clock=self.clock, refresh=refresh)
                         pages = result["pages"]
                         if result["status"] != "COMPLETE_REQUESTS":
                             raise DataError(f"行情采集未完成，任务 ID {result['run_id']}")

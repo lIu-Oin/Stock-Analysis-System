@@ -235,6 +235,8 @@ class MarketStorage:
         if version >= 3:
             tables.extend(("market_calendar_evidence", "security_status_evidence",
                            "daily_release_evidence", "api_record_observations", "corporate_action_coverage"))
+        if version >= 4:
+            tables.extend(("collection_task_definitions", "collection_attempts"))
         counts = {name: connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
                   for name in tables}
         return {

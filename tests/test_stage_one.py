@@ -161,9 +161,11 @@ class StageOneTests(unittest.TestCase):
 
     def test_refresh_only_requests_explicit_date_and_adjustment(self):
         self.storage.initialize()
-        remote = Mock(side_effect=self._fetch)
+        remote = Mock(side_effect=lambda path, params, **kwargs: self._fetch(path, params))
         service = MarketService(self.storage, mode="refresh")
-        with patch("stock_analysis.collection.fetch_raw", remote):
+        with patch("stock_analysis.collection.fetch_raw", remote), patch.dict(
+            "os.environ", {"STOCK_ANALYSIS_PERSIST_ENDPOINTS": "daily"}
+        ):
             result = service.sync(self.symbol, self.day, self.day, "forward")
         self.assertEqual(result["written_rows"], 1)
         remote.assert_called_once()
