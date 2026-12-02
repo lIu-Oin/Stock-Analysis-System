@@ -44,10 +44,17 @@ def price_behavior(rows, target, indicators, *, series, as_of):
 
     closes = [row["close"] for row in rows]
     last = closes[-1] if closes else None
-    for window in RETURN_WINDOWS:
+    for window in (1, 3, *RETURN_WINDOWS):
         ready = len(closes) > window and min(closes[-(window + 1)], last) > 0
         add(f"return_{window}", (last / closes[-(window + 1)] - 1) * 100 if ready else None,
             "%", "末端收盘价 / N 个有效交易日前收盘价 − 1", window=window + 1)
+    for window in (1, 3, 5, 10, 20):
+        for field in ("volume", "turnover"):
+            prior = sum(row[field] for row in rows[-2 * window:-window])
+            current = sum(row[field] for row in rows[-window:])
+            change = (current / prior - 1) * 100 if len(rows) >= 2 * window and prior > 0 else None
+            add(f"{field}_window_change_{window}", change, "%",
+                "最近窗口合计 / 紧接其前的等长交易日窗口合计 − 1", window=2 * window)
     recent = rows[-20:]
     hi = max(recent, key=lambda row: row["high"]) if len(recent) == 20 else None
     lo = min(recent, key=lambda row: row["low"]) if len(recent) == 20 else None
@@ -55,6 +62,10 @@ def price_behavior(rows, target, indicators, *, series, as_of):
         occurrence=hi["trade_date"] if hi else None)
     add("low_20", lo["low"] if lo else None, "CNY", "最近 20 根日 K 最低价", window=20,
         occurrence=lo["trade_date"] if lo else None)
+    add("high_20_volume", hi["volume"] if hi else None, "股", "最近 20 根前复权日 K 高点当日成交量",
+        window=20, occurrence=hi["trade_date"] if hi else None)
+    add("low_20_volume", lo["volume"] if lo else None, "股", "最近 20 根前复权日 K 低点当日成交量",
+        window=20, occurrence=lo["trade_date"] if lo else None)
     add("distance_high_20", (last / hi["high"] - 1) * 100 if hi and min(last, hi["high"]) > 0 else None,
         "%", "收盘价 / 窗口最高价 − 1", window=20)
     add("distance_low_20", (last / lo["low"] - 1) * 100 if lo and min(last, lo["low"]) > 0 else None,

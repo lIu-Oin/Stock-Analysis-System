@@ -36,13 +36,14 @@ class StageFiveTests(unittest.TestCase):
         self.remote = Mock(source="hithink")
         self.service = MarketService(self.storage, self.remote, mode="offline", clock=lambda: self.now)
 
-    def seed(self):
+    def seed(self, *, manual_confirmation=True):
         day = self.day.isoformat()
         coverage = ["--start", day, "--end", day, "--version", "fixture"]
         self.import_evidence("calendar", self.observed, "fixture", *coverage,
                              "--trade-date", day, "--storage-permission", "VERIFIED")
-        self.import_evidence("security-status", self.observed, "fixture", *coverage,
-                             "--symbol", self.symbol, "--status", "TRADING")
+        if manual_confirmation:
+            self.import_evidence("security-status", self.observed, "fixture", *coverage,
+                                 "--symbol", self.symbol, "--status", "TRADING")
         with self.storage.connect() as con:
             con.execute("INSERT INTO stock_info VALUES (?, '合成样本', 'hithink', ?)",
                         (self.symbol, self.observed))
@@ -64,7 +65,7 @@ class StageFiveTests(unittest.TestCase):
         run = collect_stock(self.storage, self.symbol, self.day, self.day, ["daily", "stock-news"],
                             fetch=fetch, clock=lambda: self.observed)
         for page in run["pages"]:
-            if page["endpoint_id"] == "daily":
+            if manual_confirmation and page["endpoint_id"] == "daily":
                 self.import_evidence("daily-release", self.cutoff, "hithink", "--symbol", self.symbol,
                                      "--day", day, "--adjust", page["request_json"]["params"]["adjust"],
                                      "--raw-id", str(page["raw_id"]))
@@ -125,6 +126,10 @@ class StageFiveTests(unittest.TestCase):
         results = workflow.validate(self.storage, task["task_id"], text, manifest, now=self.now)
         self.assertTrue(results["valid"], results)
         self.assertIn("core.close", results["verified_fields"])
+        compact = re.sub(r"(?m)(^\| (?:行情时间戳|数据截止时间|报告生成时间) \| \d{4}-\d{2}-\d{2})[^|]+", r"\1 ", text)
+        compact = re.sub(r"(\d+) CNY(?= \|)", r"\1", compact)
+        compact = compact.replace("| 成交量 | 100 股 |", "| 成交量 | 0.01 万股 |")
+        self.assertTrue(workflow.validate(self.storage, task["task_id"], compact, manifest, now=self.now)["valid"])
         self.assertTrue(workflow.validate(self.storage, task["task_id"], text.replace("\n", "\r\n"),
                                          manifest, now=self.now)["valid"])
         archive = self.archive(task, text, manifest)
@@ -231,7 +236,11 @@ class StageFiveTests(unittest.TestCase):
             first = con.execute("SELECT task_id, input_version FROM research_workflow_tasks").fetchone()
         with self.storage.connect() as con:
             con.execute("UPDATE stock_info SET name = '观察时点后改名' WHERE symbol = ?", (self.symbol,))
-        saved = self.start()
+        output = io.StringIO()
+        with patch("stock_analysis.cli.MarketService", return_value=self.service), redirect_stdout(output):
+            self.assertEqual(main(["--db", str(self.storage.path), "--mode", "offline",
+                                   "workflow", "resume", first[0]]), 0)
+        saved = json.loads(output.getvalue())
         self.assertEqual((saved["task_id"], saved["input_version"]), first)
         self.assertEqual(saved["state"], "ANALYZE")
 
@@ -312,6 +321,9 @@ class StageFiveTests(unittest.TestCase):
         text, manifest = self.draft(task)
         pinned = workflow.packet(self.storage, task["task_id"])["normative_refs"]
         with patch("stock_analysis.workflow.protocol_refs", return_value={**pinned, "AGENTS.md": "changed"}):
+            self.assertTrue(workflow.validate(self.storage, task["task_id"], text, manifest, now=self.now)["valid"])
+        with patch("stock_analysis.workflow.protocol_refs",
+                   return_value={**pinned, workflow.PROTOCOL_FILES[-1]: "changed"}):
             rejected = workflow.validate(self.storage, task["task_id"], text, manifest, now=self.now)
         self.assertFalse(rejected["valid"])
         self.assertTrue(any("规范文件内容版本" in issue for issue in rejected["issues"]))

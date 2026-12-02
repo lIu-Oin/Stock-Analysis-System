@@ -1,7 +1,7 @@
 """Local, resumable individual-stock report workflow. No model or shell execution."""
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 from hashlib import sha256
 from pathlib import Path
 from uuid import uuid4
@@ -14,10 +14,12 @@ from .evaluation import evaluate_plan
 from .migrations import schema_version
 from .models import MARKET_TZ, DataError, stock_code, validate_window
 from .plans import freeze_plan, verify_plan_touches
+from .queries import _index_code
 from .report_validation import validate_report
 from .research import prepare_research
 
 WORKFLOW_VERSION = 1
+PRIVATE_ARCHIVE_ROOT = REPO / "data/private_reports/个股"
 MAX_CORRECTIONS = 3
 ALLOWED_TYPES = {"stock_research", "stock_plan", "stock_report", "stock_plan_verification", "stock_plan_evaluation"}
 PROTOCOL_FILES = ("AGENTS.md", "skill/研判执行原则 V3.0.md",
@@ -26,6 +28,11 @@ PROTOCOL_FILES = ("AGENTS.md", "skill/研判执行原则 V3.0.md",
 
 def protocol_refs():
     return {path: sha256((REPO / path).read_bytes()).hexdigest() for path in PROTOCOL_FILES}
+
+
+def protocol_matches(frozen):
+    current = protocol_refs()
+    return all(frozen.get(path) == current[path] for path in PROTOCOL_FILES if path != "AGENTS.md")
 
 
 def _schema(con):
@@ -112,7 +119,8 @@ def _frozen_for_task(storage, task_id, symbol, source, kind="stock_research"):
 
 
 def start(service, symbol, first, end, as_of, *, history_root, revision=None, task_type="post_close",
-          sector=None, benchmark=None, collection_context=None):
+          sector=None, benchmark=None, collection_context=None, extra_history_root=None, report_failure=False,
+          api_confirmation=False):
     if task_type != "post_close":
         raise DataError("该类型缺正式模板，请依适用规范作为专项分析交付")
     symbol = stock_code(symbol)
@@ -129,7 +137,21 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
         definition.update(sector=sector, benchmark=benchmark)
     if collection_context is not None:
         definition["collection"] = collection_context
+    if extra_history_root is not None:
+        definition["extra_history_root"] = str(Path(extra_history_root).absolute())
+    if api_confirmation:
+        definition["api_confirmation"] = "API_HISTORICAL_DAILY_V1"
+    return _prepare_task(service, definition, report_failure=report_failure)
+
+
+def _prepare_task(service, definition, *, report_failure):
     task_id, contents = encode_evidence(definition)
+    definition = json.loads(contents)
+    symbol = definition["symbol"]
+    first, end = (date.fromisoformat(definition[key]) for key in ("start", "end"))
+    as_of = datetime.fromisoformat(definition["as_of"])
+    history_root = definition["history_root"]
+    extra_history_root = definition.get("extra_history_root")
     storage = service.storage
     with storage._lock("workflow"):
         with storage.connect() as con, storage.transaction(con):
@@ -148,10 +170,18 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
             _transition(storage, task_id, "DATA_CHECK")
             frozen = _frozen_for_task(storage, task_id, symbol, service.source)
             if frozen is None:
+                if not protocol_matches(definition["normative_refs"]):
+                    raise DataError("V3.0 规范已变更，请创建新任务")
                 history = history_refs(storage, history_root, symbol, end, as_of)
+                history["root"] = definition["history_root"]
+                if extra_history_root is not None and definition["extra_history_root"] != history["root"]:
+                    extra = history_refs(storage, extra_history_root, symbol, end, as_of)
+                    history["additional"] = {**extra, "root": definition["extra_history_root"]}
                 _transition(storage, task_id, "SYNC_IF_NEEDED", details={"decision": "USE_POINT_IN_TIME_LOCAL"})
                 _transition(storage, task_id, "VALIDATE")
-                scope = {"sector": sector, "benchmark": benchmark} if sector and benchmark else {}
+                scope = {key: definition[key] for key in ("sector", "benchmark") if key in definition}
+                if definition.get("api_confirmation") == "API_HISTORICAL_DAILY_V1":
+                    scope["api_confirmation"] = True
                 frozen = prepare_research(service, symbol, first, end, as_of=as_of, workflow_id=task_id,
                                           historical_research=history, **scope)
             _transition(storage, task_id, "FREEZE_INPUT", input_version=frozen["data_version"],
@@ -160,9 +190,20 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
             _transition(storage, task_id, "BLOCKED" if frozen["quality_status"] == "D" else "ANALYZE",
                         details={"grade": frozen["quality_status"]})
         except (DataError, duckdb.Error, OSError) as exc:
-            _transition(storage, task_id, "FAILED", error=type(exc).__name__)
-            raise
+            reason = str(exc) if isinstance(exc, DataError) else type(exc).__name__
+            _transition(storage, task_id, "FAILED", error=reason)
+            if not report_failure:
+                raise
     return status(storage, task_id)
+
+
+def resume(service, task_id):
+    task = status(service.storage, task_id)
+    if task["source"] != service.source:
+        raise DataError("当前数据源与原研判任务不同")
+    if encode_evidence(task["definition"])[0] != task_id:
+        raise DataError("任务定义与原任务标识不一致")
+    return _prepare_task(service, task["definition"], report_failure=True)
 
 
 def packet(storage, task_id):
@@ -174,6 +215,7 @@ def packet(storage, task_id):
               "data_version": record["data_version"], "policy_version": task["definition"]["policy_version"],
               "quality_grade": record["quality_status"], "allowed_sections": payload["data_quality"]["allowed_sections"],
               "calculation_version": payload["indicators"]["calculation_version"],
+              "analysis_version": payload.get("analysis_version"),
               "historical_research": payload["historical_research"], "data_quality": payload["data_quality"],
               "normative_refs": task["definition"]["normative_refs"]}
     if "collection" in task["definition"]:
@@ -219,11 +261,12 @@ def validate(storage, task_id, markdown, manifest, *, now, plan_version=None):
     try:
         plan = evidence(storage, task_id, "stock_plan", version=plan_version) if plan_version else None
     except DataError as exc:
-        return {"valid": False, "issues": [str(exc)], "manual_review": []}
+        return {"valid": False, "data_version": inputs["data_version"], "issues": [str(exc)], "manual_review": []}
     result = validate_report(inputs, markdown, manifest, plan=plan, now=now)
     with storage.connect_read_only() as con:
         task = _get(storage, con, task_id)
-    if task["definition"]["normative_refs"] != protocol_refs():
+    # Changes to agent routing do not invalidate the frozen V3.0 analysis rules.
+    if not protocol_matches(task["definition"]["normative_refs"]):
         result["valid"] = False
         result["issues"].append("规范文件内容版本发生变化，须按新规范创建任务")
     summary = manifest.get("tracking") if isinstance(manifest, dict) else None
@@ -231,7 +274,7 @@ def validate(storage, task_id, markdown, manifest, *, now, plan_version=None):
             not summary[key].strip() or len(summary[key]) > 500 for key in ("conclusion", "risk", "observation")):
         result["valid"] = False
         result["issues"].append("清单须有具体的档案结论、主要风险及后续观察")
-    return result
+    return {**result, "data_version": inputs["data_version"]}
 
 
 def submit(storage, task_id, *, archive_root, visibility, now, markdown=None, manifest=None, plan_version=None):
@@ -261,7 +304,8 @@ def submit(storage, task_id, *, archive_root, visibility, now, markdown=None, ma
             if not validation["valid"]:
                 _transition(storage, task_id, "REPORT_REJECTED", details={"issues": validation["issues"]},
                             error="REPORT_VALIDATION")
-                return {"state": "REPORT_REJECTED", "validation": validation}
+                return {"state": "REPORT_REJECTED", "task_id": task_id,
+                        "data_version": inputs["data_version"], "validation": validation}
             report = storage.freeze_evidence("stock_report", inputs["symbol"], inputs["source"],
                                              inputs["data_date"], inputs["quality_status"], {
                 "input_version": inputs["data_version"], "plan_version": plan_version, "template_version": "3.0",
@@ -276,7 +320,8 @@ def submit(storage, task_id, *, archive_root, visibility, now, markdown=None, ma
         if report["payload"]["archive_scope"] != scope:
             raise DataError("恢复时必须使用冻结的归档范围")
         if task["state"] == "COMPLETE":
-            return verify_archive(status(storage, task_id)["archive"], report)
+            archived = verify_archive(status(storage, task_id)["archive"], report)
+            return {**archived, "data_version": inputs["data_version"]}
         _transition(storage, task_id, "ARCHIVE", report_version=report["data_version"])
         try:
             archived = archive_report(storage, task, report, archive_root, visibility,
@@ -286,7 +331,7 @@ def submit(storage, task_id, *, archive_root, visibility, now, markdown=None, ma
             raise
         _transition(storage, task_id, "COMPLETE", details={"report_path": archived["report_path"],
                                                             "tracking_path": archived["tracking_path"]})
-        return archived
+        return {**archived, "data_version": inputs["data_version"]}
 
 
 def register_commands(commands, parse_date):
@@ -298,9 +343,12 @@ def register_commands(commands, parse_date):
     begin.add_argument("--end", type=parse_date, required=True)
     begin.add_argument("--as-of", type=datetime.fromisoformat, required=True)
     begin.add_argument("--history-root", default="doc/个股")
+    begin.add_argument("--sector")
+    begin.add_argument("--benchmark")
     begin.add_argument("--revision")
     begin.add_argument("--type", dest="task_type", default="post_close")
-    for action in ("status", "packet", "evidence", "freeze-plan", "verify-plan", "evaluate-plan", "validate-report", "archive"):
+    for action in ("status", "resume", "packet", "evidence", "freeze-plan", "verify-plan", "evaluate-plan",
+                   "validate-report", "archive"):
         command = operations.add_parser(action)
         command.add_argument("task_id")
         if action == "evidence":
@@ -321,8 +369,8 @@ def register_commands(commands, parse_date):
             command.add_argument("--manifest", required=action == "validate-report")
             command.add_argument("--plan-version")
         if action == "archive":
-            command.add_argument("--archive-root", required=True)
-            command.add_argument("--visibility", choices=("private", "project"), required=True)
+            command.add_argument("--archive-root")
+            command.add_argument("--visibility", choices=("private", "project"))
 
 
 def _read_text(path):
@@ -364,16 +412,24 @@ def _invalid_json_number(value):
     raise ValueError("non-finite JSON number")
 
 
-def dispatch(service, args, *, evaluation_windows=(1, 5, 10, 20)):
+def dispatch(service, args, *, evaluation_windows=(1, 5, 10, 20), private_root=PRIVATE_ARCHIVE_ROOT):
     storage, action = service.storage, args.workflow_action
     if action == "start":
+        if bool(args.sector) != bool(args.benchmark):
+            raise DataError("板块与基准指数须同时指定")
         result = start(service, args.symbol, args.start, args.end, args.as_of,
-                       history_root=args.history_root, revision=args.revision, task_type=args.task_type)
-        return result, int(result["state"] == "BLOCKED")
+                       history_root=args.history_root, extra_history_root=private_root,
+                       revision=args.revision, task_type=args.task_type,
+                       sector=_index_code(args.sector) if args.sector else None,
+                       benchmark=_index_code(args.benchmark) if args.benchmark else None, report_failure=True,
+                       api_confirmation=True)
+        return _preparation_result(result)
+    if action == "resume":
+        return _preparation_result(resume(service, args.task_id))
     if action == "status":
         return status(storage, args.task_id), 0
     if action == "packet":
-        return packet(storage, args.task_id), 0
+        return {"task_id": args.task_id, **packet(storage, args.task_id)}, 0
     if action == "evidence":
         return evidence(storage, args.task_id, args.kind, args.version, args.date), 0
     if action == "freeze-plan":
@@ -389,7 +445,30 @@ def dispatch(service, args, *, evaluation_windows=(1, 5, 10, 20)):
     if action == "validate-report":
         result = validate(storage, args.task_id, markdown, manifest, now=service.clock(),
                           plan_version=args.plan_version)
-        return result, int(not result["valid"])
-    result = submit(storage, args.task_id, markdown=markdown, manifest=manifest, now=service.clock(),
-                    archive_root=args.archive_root, visibility=args.visibility, plan_version=args.plan_version)
+        return {"task_id": args.task_id, **result}, int(not result["valid"])
+    task = status(storage, args.task_id)
+    frozen = (_frozen_for_task(storage, args.task_id, task["symbol"], task["source"], "stock_report")
+              if markdown is None and manifest is None else None)
+    scope = frozen["payload"]["archive_scope"] if frozen else {}
+    visibility = args.visibility or scope.get("visibility", "private")
+    root = args.archive_root or scope.get("root")
+    if visibility == "project" and root is None:
+        raise DataError("公开归档须显式指定 --archive-root")
+    try:
+        result = submit(storage, args.task_id, markdown=markdown, manifest=manifest, now=service.clock(),
+                        archive_root=root or private_root, visibility=visibility, plan_version=args.plan_version)
+    except (DataError, duckdb.Error, OSError, UnicodeError) as exc:
+        pending = status(storage, args.task_id)
+        if pending["state"] != "ARCHIVE_PENDING":
+            raise
+        result = {"state": "ARCHIVE_PENDING", "task_id": args.task_id,
+                  "data_version": pending["input_version"], "report_version": pending["report_version"],
+                  "error": str(exc) if isinstance(exc, DataError) else type(exc).__name__,
+                  "recovery": f"workflow archive {args.task_id}"}
     return result, int(result["state"] != "COMPLETE")
+
+
+def _preparation_result(task):
+    if task["state"] == "FAILED":
+        return {**task, "recovery": f"workflow resume {task['task_id']}"}, 1
+    return task, int(task["state"] == "BLOCKED")

@@ -1,5 +1,7 @@
+import io
 import json
 import unittest
+from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +11,9 @@ import duckdb
 
 from stock_analysis import automatic_research, workflow
 from stock_analysis.collection import _ms, collect_stock, collection_status, normalize_page
+from stock_analysis.cli import main
+from stock_analysis.endpoint_registry import REGISTRY, authorized_endpoints
+from stock_analysis.config import Settings
 from stock_analysis.models import MARKET_TZ, DataError
 from stock_analysis.providers.raw_hithink import fetch_raw
 from stock_analysis.services import MarketService
@@ -18,6 +23,128 @@ import test_stage_five
 
 
 class AutomaticResearchTests(unittest.TestCase):
+    def test_default_cli_handoff_validation_and_private_archive_without_model(self):
+        fixture = test_stage_five.StageFiveTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.seed(manual_confirmation=False)
+        base = ["--mode", "offline", "--db", str(fixture.storage.path)]
+
+        def invoke(*args, expected=0):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(main([*base, *args]), expected)
+            return json.loads(output.getvalue())
+
+        with patch("stock_analysis.cli.MarketService", return_value=fixture.service), \
+                patch("stock_analysis.cli.REPO", fixture.root.parent), \
+                patch.object(automatic_research, "generate_report") as model:
+            self.assertEqual(invoke("resolve", "合成样本")["symbol"], fixture.symbol)
+            prepared = invoke("002938")
+            self.assertEqual(prepared["status"], "EVIDENCE_READY")
+            task_id = prepared["task_id"]
+            evidence = invoke("workflow", "evidence", task_id)["payload"]
+            self.assertEqual(evidence["target_coverage"]["release_evidence"][0]["confirmation_method"],
+                             "API_HISTORICAL_DAILY_V1")
+            self.assertFalse(evidence["history_coverage"]["formal_ready"])
+            packet = invoke("workflow", "packet", task_id)
+            self.assertEqual(packet["data_version"], prepared["data_version"])
+            self.assertEqual(invoke("analyze", "--task-id", task_id)["status"], "EVIDENCE_READY")
+            self.assertEqual(invoke("analyze", "未知股票", expected=1)["status"], "IDENTIFICATION_FAILED")
+            task = workflow.status(fixture.storage, task_id)
+            _, manifest = fixture.draft(task)
+            markdown_path = fixture.storage.path.with_suffix(".md")
+            manifest_path = fixture.storage.path.with_suffix(".json")
+            markdown_path.write_text("无效报告", encoding="utf-8")
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            arguments = ("--markdown", str(markdown_path), "--manifest", str(manifest_path))
+            self.assertFalse(invoke("workflow", "validate-report", task_id, *arguments, expected=1)["valid"])
+            markdown, manifest = fixture.draft(task)
+            markdown = markdown.replace(fixture.cutoff.isoformat(), packet["as_of"])
+            markdown_path.write_text(markdown, encoding="utf-8")
+            self.assertTrue(invoke("workflow", "validate-report", task_id, *arguments)["valid"])
+            with patch("stock_analysis.archive._atomic_write", side_effect=OSError):
+                pending = invoke("workflow", "archive", task_id, *arguments, expected=1)
+            self.assertEqual(pending["state"], "ARCHIVE_PENDING")
+            self.assertEqual(pending["task_id"], task_id)
+            archived = invoke("workflow", "archive", task_id)
+            self.assertEqual(archived["state"], "COMPLETE")
+            self.assertEqual(archived["visibility"], "private")
+            self.assertNotIn("manifest_path", archived)
+            self.assertFalse(Path(archived["path"]).with_suffix(".json").exists())
+            self.assertEqual(workflow.evidence(fixture.storage, task_id, "stock_report")["payload"]["manifest"],
+                             manifest)
+            self.assertTrue(Path(archived["tracking_file"]).read_bytes().startswith(b"\xef\xbb\xbf"))
+            self.assertEqual(invoke("workflow", "archive", task_id)["path"], archived["path"])
+            self.assertEqual(invoke("analyze", "--task-id", task_id)["status"], "COMPLETE")
+            model.assert_not_called()
+
+    def test_api_confirmation_respects_observation_time_and_status_conflict(self):
+        fixture = test_stage_five.StageFiveTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.seed(manual_confirmation=False)
+        windows = fixture.service.research_windows(fixture.symbol, fixture.day, fixture.day, fixture.cutoff,
+                                                   api_confirmation=True)
+        self.assertTrue(windows["history"]["formal_ready"])
+        early = fixture.observed - timedelta(seconds=1)
+        windows = fixture.service.research_windows(fixture.symbol, fixture.day, fixture.day, early,
+                                                   api_confirmation=True)
+        self.assertFalse(windows["target"]["formal_ready"])
+        fixture.import_evidence("security-status", fixture.observed, "fixture",
+                                "--start", fixture.day.isoformat(), "--end", fixture.day.isoformat(),
+                                "--version", "conflicting", "--symbol", fixture.symbol, "--status", "SUSPENDED")
+        windows = fixture.service.research_windows(fixture.symbol, fixture.day, fixture.day, fixture.cutoff,
+                                                   api_confirmation=True)
+        self.assertFalse(windows["target"]["formal_ready"])
+        self.assertEqual(windows["target"]["status_conflicts"], [fixture.day])
+
+    def test_verified_forward_covering_response_is_reused_without_refetch(self):
+        fixture = test_stage_five.StageFiveTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.seed()
+        first = fixture.day - timedelta(days=1)
+        window = ("--start", first.isoformat(), "--end", fixture.day.isoformat(), "--version", "covering")
+        fixture.import_evidence("calendar", fixture.observed, "fixture", *window,
+                                "--trade-date", first.isoformat(), "--trade-date", fixture.day.isoformat(),
+                                "--storage-permission", "VERIFIED")
+        fixture.import_evidence("security-status", fixture.observed, "fixture",
+                                "--start", first.isoformat(), "--end", first.isoformat(), "--version", "suspended",
+                                "--symbol", fixture.symbol, "--status", "SUSPENDED")
+        observed = fixture.observed + timedelta(minutes=1)
+        payload = {"code": 0, "data": {"adjust": "forward", "interval": "1d", "item": [
+            {"thscode": fixture.symbol, "item": [
+                {"date_ms": _ms(fixture.day), "open_price": 10, "low_price": 9, "high_price": 12,
+                 "close_price": 11, "volume": 100, "turnover": 1100}
+            ]}
+        ]}}
+        wider = collect_stock(fixture.storage, fixture.symbol, first, fixture.day, ["daily"],
+                              adjustments=("forward",), clock=lambda: observed,
+                              fetch=lambda *_: (200, payload, json.dumps(payload), observed))
+        raw_id = wider["pages"][0]["raw_id"]
+        fixture.import_evidence("daily-release", fixture.cutoff, "hithink", "--symbol", fixture.symbol,
+                                "--day", fixture.day.isoformat(), "--adjust", "forward", "--raw-id", str(raw_id))
+        fetch = Mock(side_effect=AssertionError("verified covering series should be reused"))
+        result = collect_stock(fixture.storage, fixture.symbol, fixture.day, fixture.day, ["daily"],
+                               adjustments=("forward",), clock=lambda: fixture.now, fetch=fetch)
+        page, = result["pages"]
+        self.assertEqual(page["status"], "REUSED")
+        self.assertEqual(page["raw_id"], raw_id)
+        fetch.assert_not_called()
+
+    def test_settings_endpoint_declarations_and_environment_override(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "stock-analysis.toml"
+            path.write_text('[collection]\npersist_endpoints = ["calendar"]\nrequest_budget = 7\n',
+                            encoding="utf-8")
+            settings = Settings.load(path)
+            self.assertEqual(settings.request_budget, 7)
+            with patch.dict("os.environ", clear=True):
+                self.assertEqual(authorized_endpoints(settings.persist_endpoints), {"calendar"})
+            with patch.dict("os.environ", {"STOCK_ANALYSIS_PERSIST_ENDPOINTS": ""}):
+                self.assertFalse(authorized_endpoints(settings.persist_endpoints))
+
     def test_real_storage_resumes_failed_page_then_reuses_fresh_snapshot(self):
         with TemporaryDirectory() as folder:
             storage = MarketStorage(Path(folder) / "isolated.duckdb")
@@ -41,7 +168,7 @@ class AutomaticResearchTests(unittest.TestCase):
                     ]})
                 return response({"item": [{"date_ms": _ms(now.date()), "date": "20251201"}]})
 
-            valuation_path = automatic_research.REGISTRY["valuation"].path
+            valuation_path = REGISTRY["valuation"].path
             with patch.dict("os.environ", {"STOCK_ANALYSIS_PERSIST_ENDPOINTS": "calendar,valuation"}):
                 first_fetch = Mock(side_effect=lambda path, params: fetch(path, params)
                                    if path == valuation_path else response({}))
@@ -50,17 +177,20 @@ class AutomaticResearchTests(unittest.TestCase):
                 self.assertEqual(first["status"], "BLOCKED_DATA_QUALITY")
                 context = first["packet"]["collection"]
                 self.assertEqual(context["status"], "PARTIAL")
+                coverage = {item["endpoint_id"]: item["successful_pages"] for item in context["task_coverage"]}
+                self.assertEqual(coverage, {"calendar": 0, "valuation": 1})
                 self.assertEqual(context["requested_start"], "2020-12-01")
                 self.assertEqual(context["unsuccessful_pages"][0]["error"], "SCHEMA_MISMATCH")
                 resumed_fetch = Mock(side_effect=fetch)
                 second = automatic_research.run(service, "002938.SZ", fetch=resumed_fetch, analyze=model)
                 self.assertEqual(second["packet"]["collection"]["run_id"], context["run_id"])
                 resumed_fetch.assert_called_once()
-                self.assertEqual(resumed_fetch.call_args.args[0], automatic_research.REGISTRY["calendar"].path)
+                self.assertEqual(resumed_fetch.call_args.args[0], REGISTRY["calendar"].path)
                 warm_fetch = Mock()
                 restarted = MarketService(MarketStorage(storage.path), provider, clock=lambda: now)
                 third = automatic_research.run(restarted, "002938", fetch=warm_fetch, analyze=model)
                 self.assertEqual(third["packet"]["collection"]["status"], "COMPLETE_REQUESTS")
+                self.assertNotIn("readback_issues", third["packet"]["collection"])
                 warm_fetch.assert_not_called()
                 model.assert_not_called()
             provider.search_symbol.assert_not_called()

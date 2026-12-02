@@ -64,7 +64,7 @@ def evaluate_plan(service, frozen, end, windows, *, as_of=None):
         raise DataError("评价窗口无效")
     with storage.connect_read_only() as con, storage.transaction(con):
         quality, bars = daily_quality(storage, con, plan["symbol"], plan["source"],
-                                      "none", start, end, cutoff)
+                                      "none", start, end, cutoff, api_confirmation=True)
     pending = set(quality["release_pending_dates"])
     blocked = set(quality["unknown_dates"]) | set(quality["status_conflicts"]) | set(quality["missing_dates"]) | pending
     if quality["coverage_status"] == "SOURCE_LIMITED" or not quality["calendar_evidence"] or quality["unexpected_dates"]:

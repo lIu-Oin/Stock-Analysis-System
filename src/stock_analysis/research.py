@@ -72,7 +72,8 @@ def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
 
 
 def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
-                     sector=None, benchmark=None, workflow_id=None, historical_research=None):
+                     sector=None, benchmark=None, workflow_id=None, historical_research=None,
+                     api_confirmation=False):
     symbol = stock_code(symbol)
     now = service.clock()
     if as_of is not None and (as_of.utcoffset() is None or as_of > now):
@@ -81,7 +82,7 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
     cutoff = as_of or (datetime.combine(end, time.max, MARKET_TZ) if end and end < today else now)
     explicit_date = end is not None
     if end is None:
-        end = service.latest_confirmed_date(symbol, start, cutoff)
+        end = service.latest_confirmed_date(symbol, start, cutoff, api_confirmation=api_confirmation)
     validate_window(start, end)
     if end > cutoff.astimezone(MARKET_TZ).date():
         raise DataError("行情基准日不能晚于研判时点")
@@ -108,7 +109,7 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
         cutoff = service.clock()
 
     try:
-        windows = service.research_windows(symbol, start, end, cutoff)
+        windows = service.research_windows(symbol, start, end, cutoff, api_confirmation=api_confirmation)
         verification_error = None
     except MarketError as exc:
         windows = {"target": {}, "target_bars": [], "history": {}, "history_bars": [], "market_phase": "UNKNOWN"}

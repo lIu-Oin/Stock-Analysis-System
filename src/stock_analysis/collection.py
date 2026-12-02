@@ -21,11 +21,11 @@ from .quality import release_cutoff, utc_now
 ENDPOINTS = {name: entry.path for name, entry in REGISTRY.items()}
 
 
-def five_year_start(end):
+def five_year_start(end, years=5):
     try:
-        return end.replace(year=end.year - 5)
+        return end.replace(year=end.year - years)
     except ValueError:
-        return end.replace(year=end.year - 5, day=28)
+        return end.replace(year=end.year - years, day=28)
 
 
 def _ms(day, clock=time.min):
@@ -381,7 +381,7 @@ def _collect_page(storage, run_id, name, params, symbol, fetch):
 def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pages=20,
                   run_id=None, fetch=None, adjustments=("none", "forward"), clock=utc_now,
                   request_budget=100, refresh=False, statement_period="quarterly", dry_run=False,
-                  continue_on_rate_limit=False, reuse_news=False):
+                  continue_on_rate_limit=False, reuse_news=False, persist_endpoints=()):
     if not 1 <= news_pages <= 20:
         raise DataError("每次新闻采集须限制为 1 至 20 页")
     if not adjustments or not set(adjustments) <= {"none", "forward"}:
@@ -394,11 +394,11 @@ def collect_stock(storage, symbol, start, end, endpoints, *, indices=(), news_pa
         return plan_collection(storage, symbol, start, end, endpoints, indices=indices,
                                news_pages=news_pages, request_budget=request_budget, refresh=refresh,
                                adjustments=adjustments, statement_period=statement_period, clock=clock,
-                               reuse_news=reuse_news)
+                               reuse_news=reuse_news, persist_endpoints=persist_endpoints)
     if type(request_budget) is not int or not 1 <= request_budget <= 500:
         raise DataError("请求预算须为 1 至 500")
     live = fetch is None
-    if live and set(endpoints) - authorized_endpoints():
+    if live and set(endpoints) - authorized_endpoints(persist_endpoints):
         raise DataError("BLOCKED：存在未核验保存许可的端点")
     runner = RequestBudget(fetch_raw if live else fetch, request_budget, live)
     with storage.collection_lock():
@@ -483,8 +483,24 @@ def _cached_page(storage, con, endpoint, params, request, symbol, now):
 
 
 def _incremental_pages(storage, con, pages, symbol, now):
-    """Reuse eligible historical prefixes. Forward series remain a single request."""
+    """Reuse eligible prefixes or one coherent forward response covering the window."""
     for endpoint, params in pages:
+        if endpoint == "daily" and params["adjust"] == "forward":
+            from .repository import daily_quality
+
+            first, last = _stamp(params["start"]).date(), _stamp(params["end"]).date()
+            quality, _ = daily_quality(storage, con, symbol, "hithink", "forward", first, last, now)
+            windows = quality["series"]["request_windows"]
+            if quality["formal_ready"] and len(windows) == 1:
+                window = windows[0]
+                if window["start"] <= first and last <= window["end"]:
+                    covering = {**params, "start": _ms(window["start"]),
+                                "end": _ms(window["end"], time(23, 59, 59, 999000))}
+                    _, request = encode_evidence({"endpoint": endpoint, "params": covering})
+                    cached = _cached_page(storage, con, endpoint, covering, request, symbol, now)
+                    if cached and str(cached[0]) in quality["series"]["observation_raw_ids"]:
+                        yield endpoint, covering
+                        continue
         if endpoint not in STATEMENTS and (endpoint != "daily" or params["adjust"] != "none"):
             yield endpoint, params
             continue
@@ -515,13 +531,13 @@ def _incremental_pages(storage, con, pages, symbol, now):
 
 
 def plan_collection(storage, symbol, start, end, endpoints, *, indices, news_pages, request_budget,
-                    refresh, adjustments, statement_period, clock, reuse_news=False):
+                    refresh, adjustments, statement_period, clock, reuse_news=False, persist_endpoints=()):
     from contextlib import nullcontext
 
     if type(request_budget) is not int or not 1 <= request_budget <= 500:
         raise DataError("请求预算须为 1 至 500")
     symbol, indices, now = _validate_scope(symbol, start, end, endpoints, indices, clock)
-    allowed = authorized_endpoints()
+    allowed = authorized_endpoints(persist_endpoints)
     pages = []
     context = storage.connect_read_only() if storage.path.exists() else nullcontext(None)
     with context as con:
@@ -799,7 +815,8 @@ def collection_status(storage, con, run_id, *, include_quality=True, as_of=None)
                 first = min(_stamp(page["request_json"]["params"]["start"]).date() for page in selected)
                 last = max(_stamp(page["request_json"]["params"]["end"]).date() for page in selected)
                 quality, _ = daily_quality(storage, con, runs[0]["symbol"], runs[0]["source"], adjust,
-                                           first, last, as_of or utc_now(), version=str(run_id))
+                                           first, last, as_of or utc_now(), version=str(run_id),
+                                           api_confirmation=True)
                 coverage.update({key: quality[key] for key in (
                     "coverage_status", "missing_dates", "unknown_dates", "consistency", "series",
                 )})

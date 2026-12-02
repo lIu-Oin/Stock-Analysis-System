@@ -1,17 +1,17 @@
 """Strict report validation for the automated archive path."""
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from .models import DataError
+from .models import MARKET_TZ, DataError
 from .report_evidence import HEADINGS, TEMPLATE, _table_headers
 
 CORE_CELLS = {
     "开盘价": ("open", "CNY"), "最高价": ("high", "CNY"), "最低价": ("low", "CNY"),
     "收盘价/最新价": ("close", "CNY"), "成交量": ("volume", "股"), "成交额": ("turnover", "CNY"),
 }
-NUMBER = re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(CNY|元|股|%|倍|百分点|家|交易日|指标值)?$")
+NUMBER = re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(CNY|元|万股|股|%|倍|百分点|家|交易日|指标值)?$")
 NA = re.compile(r"N/A\s*[（(][^()（）\n]+[）)]", re.I)
 ACTIVE = re.compile(r"(?is)<\s*/?\s*(?:script|iframe|object|embed|style|img|a)\b|!\[|\]\s*\(\s*(?:javascript|data|file):")
 HEADER_SEPARATOR = re.compile(r"^\|[ :|\-]+\|$")
@@ -61,13 +61,45 @@ def _time(value):
         return None
 
 
+def _report_date(value):
+    return date.fromisoformat(value) if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else None
+
+
+def _matches_display_time(value, instant):
+    if instant is None:
+        return False
+    try:
+        day = _report_date(value)
+    except ValueError:
+        return False
+    return day == instant.astimezone(MARKET_TZ).date() if day is not None else _time(value) == instant
+
+
+def _generated_in_window(value, cutoff, now):
+    if cutoff is None or now < cutoff:
+        return False
+    try:
+        day = _report_date(value)
+    except ValueError:
+        return False
+    if day is not None:
+        return cutoff.astimezone(MARKET_TZ).date() <= day <= now.astimezone(MARKET_TZ).date()
+    generated = _time(value)
+    return generated is not None and cutoff <= generated <= now
+
+
 def _check_number(cell, fact):
     if fact["value"] is None:
         return bool(NA.fullmatch(cell))
     number = NUMBER.fullmatch(cell)
     if not number:
         return False
-    unit = "CNY" if number[2] == "元" else number[2]
+    unit = "CNY" if number[2] == "元" or (number[2] is None and fact["unit"] == "CNY") else number[2]
+    if unit == "万股" and fact["unit"] == "股":
+        try:
+            return abs(Decimal(number[1].replace(",", "")) - Decimal(str(fact["value"])) / 10000) <= Decimal("0.005")
+        except InvalidOperation:
+            return False
     if unit != fact["unit"]:
         return False
     try:
@@ -144,10 +176,11 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now):
     if not {"不复权", "前复权"} <= set(re.split(r"[ /、，；]+", meta.get("行情复权口径", ""))):
         issues.append("报告基本信息须注明实际行情和技术分析的复权口径")
     cutoff = _time(payload.get("as_of"))
-    generated = _time(meta.get("报告生成时间"))
-    if not cutoff or not generated or not cutoff <= generated <= now or _time(meta.get("数据截止时间")) != cutoff:
+    if not _generated_in_window(meta.get("报告生成时间"), cutoff, now) or not _matches_display_time(
+        meta.get("数据截止时间"), cutoff,
+    ):
         issues.append("数据截止或报告生成时间与冻结时点不一致，或属于未来时间")
-    if _time(meta.get("行情时间戳")) != _time((payload.get("target_daily") or {}).get("trade_time")):
+    if not _matches_display_time(meta.get("行情时间戳"), _time((payload.get("target_daily") or {}).get("trade_time"))):
         issues.append("行情时间戳与基准日行情不符")
     expected_manifest = {
         "schema_version": 1, "data_version": inputs["data_version"],

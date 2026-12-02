@@ -27,6 +27,8 @@ def _query(name, scope, history, **options):
 
 
 STATEMENTS = ("income-statement", "balance-sheet", "cash-flow-statement")
+RESEARCH_ENDPOINTS = ("calendar", "daily", *STATEMENTS, "corporate-actions",
+                      "financial-indicators", "valuation", "quote", "auction", "stock-news")
 REGISTRY = {
     "calendar": Endpoint("/api/a-share/calendar/trading-days", "market", "fixed_one_year", key="trade_date"),
     "daily": Endpoint("/api/a-share/prices/historical-batch", "security", "five_year_target",
@@ -47,9 +49,10 @@ REGISTRY = {
 }
 
 
-def authorized_endpoints():
-    names = frozenset(name.strip() for name in os.getenv("STOCK_ANALYSIS_PERSIST_ENDPOINTS", "").split(",")
-                      if name.strip())
+def authorized_endpoints(configured=()):
+    env = os.getenv("STOCK_ANALYSIS_PERSIST_ENDPOINTS")
+    names = (frozenset(configured) if env is None else
+             frozenset(name.strip() for name in env.split(",") if name.strip()))
     if names - REGISTRY.keys():
         raise DataError("采集授权列表含未知或不支持持久化的端点")
     return names

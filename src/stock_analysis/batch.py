@@ -31,7 +31,7 @@ def _requests(entry, endpoints):
     return indices, names
 
 
-def plan_batch(service, watchlist, first, end, endpoints, *, budget=60):
+def plan_batch(service, watchlist, first, end, endpoints, *, budget=60, persist_endpoints=(), reuse_news=False):
     if not watchlist or type(budget) is not int or not 1 <= budget <= 500:
         raise DataError("批量任务须有关注项，请求总预算须为 1 至 500")
     if len(watchlist) > 30 or set(endpoints) - REGISTRY.keys():
@@ -41,7 +41,9 @@ def plan_batch(service, watchlist, first, end, endpoints, *, budget=60):
     for entry in watchlist:
         indices, names = _requests(entry, endpoints)
         plan = collect_stock(service.storage, entry.symbol, first, end, names,
-                             indices=indices, request_budget=budget, dry_run=True, clock=service.clock) if names else None
+                             indices=indices, request_budget=budget, dry_run=True, clock=service.clock,
+                             persist_endpoints=persist_endpoints, reuse_news=reuse_news,
+                             refresh=service.mode == "refresh") if names else None
         pages = []
         for page in plan["pages"] if plan else []:
             if page["decision"] == "REQUEST" and REGISTRY[page["endpoint"]].scope in ("market", "index"):
@@ -69,7 +71,8 @@ def run_batch(service, settings, first, end, endpoints=(), *, budget=60, schedul
         raise DataError("批量执行至少选择采集端点或研判")
     if endpoints and service.mode == "offline":
         raise DataError("离线模式只能运行本地批量研判")
-    plan_batch(service, settings.watchlist, first, end, endpoints, budget=budget)
+    plan_batch(service, settings.watchlist, first, end, endpoints, budget=budget,
+               persist_endpoints=settings.persist_endpoints, reuse_news=settings.reuse_news)
     now = service.clock()
     cutoff = as_of or now
     if cutoff.utcoffset() is None or cutoff > now or end > cutoff.astimezone(MARKET_TZ).date():
@@ -121,7 +124,8 @@ def run_batch(service, settings, first, end, endpoints=(), *, budget=60, schedul
                     known_attempts = set(previous["payload"].get("seen_attempts", [])) if previous else set()
                     collection = collect_stock(storage, entry.symbol, first, end, names, indices=indices,
                                                request_budget=remaining, clock=service.clock, fetch=fetch,
-                                               run_id=result["collection_run"])
+                                               run_id=result["collection_run"], refresh=service.mode == "refresh",
+                                               persist_endpoints=settings.persist_endpoints, reuse_news=settings.reuse_news)
                     result["collection_run"] = collection["run_id"]
                     result["collection_complete"] = collection["status"] == "COMPLETE_REQUESTS"
                     result["seen_attempts"] = [str(item["attempt_id"]) for item in collection["attempts"]]
@@ -138,12 +142,12 @@ def run_batch(service, settings, first, end, endpoints=(), *, budget=60, schedul
                     if scheduled:
                         with storage.connect_read_only() as con:
                             quality, _ = daily_quality(storage, con, entry.symbol, service.source,
-                                                        "none", end, end, selected)
+                                                        "none", end, end, selected, api_confirmation=True)
                         if not quality["formal_ready"]:
                             result.update(status="PENDING_RELEASE", error="DATA_NOT_READY")
                     if result["status"] == "COMPLETE":
                         task = start_research(service, entry.symbol, first, end, selected, history_root=history_root,
-                                              sector=entry.sector, benchmark=entry.benchmark)
+                                              sector=entry.sector, benchmark=entry.benchmark, api_confirmation=True)
                         result["research_task"] = task["task_id"]
                         if task["state"] == "BLOCKED":
                             result.update(status="BLOCKED", error="RESEARCH_QUALITY")

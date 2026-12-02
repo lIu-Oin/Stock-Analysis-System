@@ -6,6 +6,7 @@ from datetime import time
 import tomllib
 
 from .models import DataError, stock_code
+from .endpoint_registry import REGISTRY, RESEARCH_ENDPOINTS
 from .queries import _index_code
 
 MODES = ("offline", "auto", "refresh")
@@ -53,6 +54,13 @@ class Settings:
     evaluation_windows: tuple[int, ...] = (1, 5, 10, 20)
     log_level: str = "INFO"
     log_file: str | None = None
+    collection_endpoints: tuple[str, ...] = RESEARCH_ENDPOINTS
+    persist_endpoints: tuple[str, ...] = ()
+    history_years: int = 5
+    request_budget: int = 100
+    batch_budget: int = 60
+    reuse_news: bool = True
+    private_archive_root: str = "data/private_reports/个股"
 
     @classmethod
     def load(cls, path=None):
@@ -66,8 +74,34 @@ class Settings:
         except (OSError, ValueError):
             raise DataError(f"无法读取项目配置：{path}") from None
         if values.keys() - {"version", "database", "mode", "watchlist", "schedule", "evaluation_windows",
-                            "log_level", "log_file"}:
+                            "log_level", "log_file", "collection", "archive"}:
             raise DataError("项目配置包含未知字段")
+        collection = values.pop("collection", {})
+        archive = values.pop("archive", {})
+        if not isinstance(collection, dict) or collection.keys() - {
+            "endpoints", "persist_endpoints", "history_years", "request_budget", "batch_budget", "reuse_news"
+        }:
+            raise DataError("数据采集配置含未知字段")
+        if not isinstance(archive, dict) or archive.keys() - {"private_root"}:
+            raise DataError("归档配置含未知字段")
+        for name, allowed in (("endpoints", RESEARCH_ENDPOINTS), ("persist_endpoints", REGISTRY)):
+            if name in collection:
+                items = collection.pop(name)
+                if not isinstance(items, list) or any(not isinstance(item, str) or item not in allowed for item in items):
+                    raise DataError(f"采集配置 {name} 含不支持的端点")
+                values["collection_endpoints" if name == "endpoints" else name] = tuple(dict.fromkeys(items))
+        for name, maximum in (("history_years", 5), ("request_budget", 500), ("batch_budget", 500)):
+            if name in collection and (type(collection[name]) is not int or not 1 <= collection[name] <= maximum):
+                raise DataError(f"采集配置 {name} 须为 1 至 {maximum} 的整数")
+        if type(collection.get("reuse_news", True)) is not bool:
+            raise DataError("采集配置 reuse_news 须为布尔值")
+        values.update(collection)
+        if "private_root" in archive:
+            root = archive["private_root"]
+            if (not isinstance(root, str) or Path(root).is_absolute() or Path(root).drive
+                    or Path(root).parts[:1] != ("data",) or ".." in Path(root).parts):
+                raise DataError("仓库内的私有归档路径须位于 data 下")
+            values["private_archive_root"] = root
         schedule = values.pop("schedule", {})
         if (not isinstance(schedule, dict) or set(schedule) - {"enabled", "after"}
                 or type(schedule.get("enabled", False)) is not bool):

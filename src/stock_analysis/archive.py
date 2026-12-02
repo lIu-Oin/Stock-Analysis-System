@@ -3,7 +3,7 @@
 import os
 import re
 import stat
-from datetime import date, datetime
+from datetime import date, datetime, time
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -86,7 +86,7 @@ def history_refs(storage, root, symbol, end, as_of):
         result["unavailable"].append("跟踪档案缺失")
     with storage.connect_read_only() as con:
         linked = {row["report_path"]: row for row in storage.rows(con, """
-            SELECT a.report_path, a.markdown_hash, a.report_version
+            SELECT a.report_path, a.markdown_hash, a.report_version, e.fetched_at
             FROM report_archives a JOIN research_evidence e ON e.kind = 'stock_report'
               AND e.symbol = a.symbol AND e.source = a.source AND e.data_date = a.data_date
               AND e.data_version = a.report_version
@@ -111,10 +111,22 @@ def history_refs(storage, root, symbol, end, as_of):
             content = _bounded_bytes(path)
             fields = metadata(content.decode("utf-8-sig"))
             generated = fields.get("报告生成时间", "")
-            generated = re.search(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2})?", generated)
             if fields.get("股票代码") != symbol or fields.get("行情基准日") != day.isoformat() or not generated:
                 raise DataError("历史报告身份、日期或时点不可核验")
-            instant = datetime.fromisoformat(generated[0])
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", generated):
+                link = linked.get(relative)
+                if link and _sha(content) == link["markdown_hash"]:
+                    instant = link["fetched_at"]
+                else:
+                    instant = datetime.combine(date.fromisoformat(generated), time.max, MARKET_TZ)
+            else:
+                timestamp = re.search(
+                    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[+-]\d{2}:\d{2})?",
+                    generated,
+                )
+                if timestamp is None:
+                    raise DataError("历史报告生成时间无效")
+                instant = datetime.fromisoformat(timestamp[0])
             if instant.utcoffset() is None:
                 instant = instant.replace(tzinfo=MARKET_TZ)
             if instant > as_of:
@@ -261,7 +273,7 @@ def archive_report(storage, task, report, root, visibility, *, progress=None):
                 current = current[:index] + represented + current[index:]
             else:
                 current = current.rstrip() + "\n\n" + INDEX_HEADER + represented
-            _atomic_write(tracking, _tracking_summary(current, report).encode("utf-8"), replace=True)
+            _atomic_write(tracking, _tracking_summary(current, report).encode("utf-8-sig"), replace=True)
         verified = verify_archive(item, report)
         _mark(storage, item, "COMPLETE")
         return verified
@@ -315,7 +327,7 @@ def record_plan_evaluation(storage, task, evaluation):
                 text = text.rstrip() + "\n" + line
             else:
                 text = text.rstrip() + "\n\n## 预案评价\n\n" + line
-            _atomic_write(tracking, text.encode("utf-8"), replace=True)
+            _atomic_write(tracking, text.encode("utf-8-sig"), replace=True)
         if _bounded_bytes(tracking).decode("utf-8-sig").count(marker) != 1:
             raise DataError("评价索引未通过核验")
         verify_archive(archive, report)

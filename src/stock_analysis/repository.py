@@ -365,7 +365,8 @@ def released_daily(storage, con, symbol, source, rows, as_of, *, adjust):
             for row in rows if (row["trade_date"], row.get("observation_raw_id")) in releases}
 
 
-def daily_quality(storage, con, symbol, source, adjust, start, end, as_of, *, version=None):
+def daily_quality(storage, con, symbol, source, adjust, start, end, as_of, *, version=None,
+                  api_confirmation=False):
     from .evidence import encode_evidence
     from .quality import assess_daily
 
@@ -388,8 +389,29 @@ def daily_quality(storage, con, symbol, source, adjust, start, end, as_of, *, ve
               "consistency": "SINGLE_RESPONSE" if len(raw_ids) == 1 else
                              "NOT_APPLICABLE" if adjust == "none" else "UNVERIFIED"}
     series["series_version"] = encode_evidence(series)[0] if selected_version and raw_ids else None
-    result = assess_daily(start, end, calendar, security, bars, adjust=adjust, series=series)
     releases = released_daily(storage, con, symbol, source, bars, as_of, adjust=adjust)
+    if api_confirmation:
+        from .quality import release_cutoff
+
+        # A successful historical API response can prove that a positive-volume
+        # session took place. An absent or empty bar cannot prove suspension.
+        market_days = set(calendar["days"])
+        observed_raw_ids = {page["raw_id"] for page in pages}
+        for bar in bars:
+            day, raw_id = bar["trade_date"], bar.get("observation_raw_id")
+            fetched_at = bar["updated_at"]
+            if (calendar["consistency"] == "CONFLICT" or day not in market_days
+                    or raw_id not in observed_raw_ids or bar["volume"] <= 0 or bar["turnover"] <= 0
+                    or not release_cutoff(day) < fetched_at <= as_of):
+                continue
+            ref = {"source": source, "raw_id": raw_id, "evidence_ref": str(raw_id),
+                   "confirmation_method": "API_HISTORICAL_DAILY_V1"}
+            security.append({**ref, "effective_start": day, "effective_end": day,
+                             "status": "TRADING", "observed_at": fetched_at,
+                             "data_version": selected_version})
+            releases.setdefault(day, {**ref, "symbol": symbol, "trade_date": day, "adjustment": adjust,
+                                      "verified_at": fetched_at, "fetched_at": fetched_at})
+    result = assess_daily(start, end, calendar, security, bars, adjust=adjust, series=series)
     result["release_evidence"] = [releases[day] for day in sorted(releases)]
     result["release_pending_dates"] = [day for day in result["expected_dates"] if day not in releases]
     result["formal_ready"] = (

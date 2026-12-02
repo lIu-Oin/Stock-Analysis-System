@@ -15,7 +15,8 @@ from .collection import (
 )
 from .models import DataError, MarketError, iso_date
 from .config import MODES, Settings
-from .automatic_research import STOCK_INPUT, analyze_task, run as run_automatic
+from .automatic_research import STOCK_INPUT, analyze_task, handoff, resolve, run as prepare_agent
+from .archive import REPO
 from .batch import plan_batch, run_batch
 from .operational_log import configure as configure_operation_log
 from .operations import backup_database, health_details, restore_drill, space_status
@@ -37,8 +38,14 @@ def _parse_date(value):
         raise argparse.ArgumentTypeError(str(exc)) from None
 
 
+class JsonArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        print(json.dumps({"status": "INVALID_ARGUMENTS", "error": message}, ensure_ascii=False))
+        super().error(message)
+
+
 def _parser():
-    parser = argparse.ArgumentParser(description="本地 A 股行情系统")
+    parser = JsonArgumentParser(description="本地 A 股行情系统")
     parser.add_argument("--db", help="DuckDB 文件路径")
     parser.add_argument("--config", help="项目 TOML 配置路径")
     parser.add_argument("--mode", choices=MODES, help="网络运行模式，默认 auto")
@@ -48,9 +55,12 @@ def _parser():
     doctor.add_argument("--online", action="store_true", help="显式执行有限鉴权探测")
     commands.add_parser("status", help="查看数据库状态")
     register_quality_import(commands, _parse_date)
-    automatic = commands.add_parser("analyze", help="输入股票代码，自动采集并生成个股盘后研判")
+    automatic = commands.add_parser("analyze", help="准备并交付个股盘后冻结证据")
     automatic.add_argument("symbol", nargs="?")
-    automatic.add_argument("--retry-analysis", metavar="TASK_ID", help="只使用冻结研究包重新分析")
+    automatic.add_argument("--retry-analysis", "--task-id", metavar="TASK_ID", help="回读既有冻结研究包")
+    automatic.add_argument("--unattended", action="store_true", help="显式授权外部模型无人值守成稿")
+    automatic.add_argument("--request-budget", type=int, help="本次 HTTP 请求预算")
+    commands.add_parser("resolve", help="唯一识别 A 股证券").add_argument("query")
     migration = commands.add_parser("migrate-db", help="显式升级已有 DuckDB")
     migration.add_argument("--allow-existing", action="store_true", help="授权升级当前解析出的已有库")
     migration.add_argument("--backup", help="无 WAL 且与当前数据库摘要一致的独立备份")
@@ -81,7 +91,7 @@ def _parser():
     collect.add_argument("--resume", type=UUID)
     collect.add_argument("--dry-run", action="store_true")
     collect.add_argument("--refresh", action="store_true")
-    collect.add_argument("--request-budget", type=int, default=100)
+    collect.add_argument("--request-budget", type=int)
     collect.add_argument("--statement-period", choices=("annual", "quarterly", "both"), default="quarterly")
     collection = commands.add_parser("collection-status", help="回读采集任务和页面检查点")
     collection.add_argument("run_id", type=UUID)
@@ -138,7 +148,7 @@ def _parser():
     batch.add_argument("--end", type=_parse_date, required=True)
     batch.add_argument("--as-of", type=datetime.fromisoformat)
     batch.add_argument("--endpoint", choices=ENDPOINTS, action="append", default=[])
-    batch.add_argument("--request-budget", type=int, default=60)
+    batch.add_argument("--request-budget", type=int)
     batch.add_argument("--dry-run", action="store_true")
     batch.add_argument("--scheduled", action="store_true")
     batch.add_argument("--collection-only", action="store_true")
@@ -225,25 +235,34 @@ def main(argv=None):
         if mode == "offline" and (online or (args.command == "collect-stock" and not args.dry_run)):
             raise DataError("离线模式禁止联网采集或鉴权")
         remote = mode != "offline" and (args.command in QUERIES or args.command in (
-            "search", "quote", "sync", "prepare-research", "prepare-sector", "analyze",
+            "search", "resolve", "quote", "sync", "prepare-research", "prepare-sector", "analyze",
         ) or online or getattr(args, "verify_calendar", False))
         provider = HiThinkProvider() if remote else None
         service = MarketService(storage, provider, mode=mode)
         if args.command == "analyze":
-            result = (analyze_task(storage, args.retry_analysis, now=service.clock, offline=mode == "offline")
-                      if args.retry_analysis else run_automatic(service, args.symbol))
-            exit_code = int(result["status"] != "COMPLETE")
+            if args.retry_analysis:
+                result = (analyze_task(storage, args.retry_analysis, now=service.clock, offline=mode == "offline",
+                                       archive_root=REPO / settings.private_archive_root)
+                          if args.unattended else handoff(storage, args.retry_analysis))
+            else:
+                result = prepare_agent(service, args.symbol, settings=settings, unattended=args.unattended,
+                                       budget=args.request_budget)
+            exit_code = int(result["status"] not in ("EVIDENCE_READY", "COMPLETE"))
+        elif args.command == "resolve":
+            result = {"status": "IDENTIFIED", "symbol": resolve(service, args.query)}
         elif args.command == "workflow":
-            result, exit_code = dispatch_workflow(service, args, evaluation_windows=settings.evaluation_windows)
+            result, exit_code = dispatch_workflow(service, args, evaluation_windows=settings.evaluation_windows,
+                                                  private_root=REPO / settings.private_archive_root)
         elif args.command == "import-quality":
             result = import_quality(storage, args, now=service.clock())
         elif args.command == "batch":
+            budget = settings.batch_budget if args.request_budget is None else args.request_budget
             if args.dry_run:
                 result = plan_batch(service, settings.watchlist, args.start, args.end, args.endpoint,
-                                    budget=args.request_budget)
+                                    budget=budget, persist_endpoints=settings.persist_endpoints, reuse_news=settings.reuse_news)
             else:
                 result = run_batch(service, settings, args.start, args.end, args.endpoint,
-                                   budget=args.request_budget, scheduled=args.scheduled,
+                                   budget=budget, scheduled=args.scheduled,
                                    research=not args.collection_only, as_of=args.as_of,
                                    history_root=args.history_root)
                 exit_code = int(result["status"] in ("PARTIAL", "CALENDAR_UNVERIFIED"))
@@ -262,10 +281,12 @@ def main(argv=None):
                 order=args.order, limit=args.limit, offset=args.offset, version_mode=getattr(args, "versions", None),
             )
         elif args.command == "collect-stock":
-            result = collect_stock(storage, args.symbol, args.start or five_year_start(args.end),
+            result = collect_stock(storage, args.symbol, args.start or five_year_start(args.end, settings.history_years),
                                    args.end, args.endpoint, indices=args.index, news_pages=args.news_pages,
-                                   run_id=args.resume, dry_run=args.dry_run, request_budget=args.request_budget,
-                                   refresh=args.refresh, statement_period=args.statement_period)
+                                   run_id=args.resume, dry_run=args.dry_run,
+                                   request_budget=settings.request_budget if args.request_budget is None else args.request_budget,
+                                   refresh=args.refresh or mode == "refresh", statement_period=args.statement_period,
+                                   persist_endpoints=settings.persist_endpoints, reuse_news=settings.reuse_news)
             exit_code = int(result["status"] not in ("COMPLETE_REQUESTS", "DRY_RUN"))
         elif args.command == "collection-status":
             with storage.connect_read_only() as con:
@@ -293,7 +314,8 @@ def main(argv=None):
             if bool(args.sector) != bool(args.benchmark):
                 raise DataError("板块与基准指数须同时指定")
             result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh",
-                                      as_of=args.as_of, sector=args.sector, benchmark=args.benchmark)
+                                      as_of=args.as_of, sector=args.sector, benchmark=args.benchmark,
+                                      api_confirmation=True)
             exit_code = int(result["quality_status"] == "D")
         elif args.command == "prepare-sector":
             result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end, as_of=args.as_of)
@@ -319,8 +341,18 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, default=_json_default))
     except MarketError as exc:
         logging.error("%s", exc)
+        recovery = {"analyze": "doctor / init / analyze --task-id TASK_ID",
+                    "resolve": "检查证券名称或提供带交易所后缀的代码",
+                    "collect-stock": "collection-status RUN_ID / collect-stock --resume RUN_ID",
+                    "workflow": "workflow status TASK_ID / workflow resume TASK_ID / workflow archive TASK_ID"}
+        print(json.dumps({"status": "FAILED", "error": str(exc), "command": args.command,
+                          "recovery": recovery.get(args.command), "task_id": getattr(args, "task_id", None)
+                          or getattr(args, "retry_analysis", None)}, ensure_ascii=False))
         return 1
     except (duckdb.Error, OSError) as exc:
         logging.error("数据库操作失败（%s）", type(exc).__name__)
+        print(json.dumps({"status": "FAILED", "error": type(exc).__name__, "command": args.command,
+                          "task_id": getattr(args, "task_id", None) or getattr(args, "retry_analysis", None),
+                          "recovery": "doctor / workflow status TASK_ID"}, ensure_ascii=False))
         return 1
     return exit_code

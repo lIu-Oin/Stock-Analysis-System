@@ -57,10 +57,10 @@ class MarketService:
             raise MarketError("当前服务没有配置远程数据源")
         return self.provider
 
-    def search(self, query: str, limit: int = 10):
+    def search(self, query: str, limit: int = 10, *, use_local=True):
         if not query.strip() or not 1 <= limit <= 50:
             raise DataError("搜索词不能为空，结果上限为 1 至 50")
-        if self.mode != "refresh":
+        if use_local and self.mode != "refresh":
             with self.storage.connect_read_only() as con:
                 local = self.storage.rows(con, """
                     SELECT * FROM stock_info WHERE source = ?
@@ -234,7 +234,7 @@ class MarketService:
         as_of = self.clock()
         with self.storage.connect_read_only() as con, self.storage.transaction(con):
             quality, bars = daily_quality(self.storage, con, stock_code(symbol), self.source,
-                                         adjust, start, end, as_of)
+                                         adjust, start, end, as_of, api_confirmation=True)
         if not quality["formal_ready"]:
             raise DataError("本地日K覆盖、发布或复权版本未通过核验")
         expected = set(quality["expected_dates"])
@@ -285,7 +285,8 @@ class MarketService:
         validate_window(start, end)
         if formal:
             with self.storage.connect_read_only() as con, self.storage.transaction(con):
-                quality, bars = self._indicator_window(con, symbol, start, end, self.clock())
+                quality, bars = self._indicator_window(con, symbol, start, end, self.clock(),
+                                                       api_confirmation=True)
             expected = set(quality["expected_dates"])
             rows = [row for row in bars if row["trade_date"] in expected] if quality["formal_ready"] else []
             reason = None if quality["formal_ready"] else "缺少正式的覆盖、发布或前复权一致性证据"
@@ -328,11 +329,13 @@ class MarketService:
         with self.storage.connect_read_only() as con:
             return daily_series(self.storage, con, symbol, self.source, adjust, start, end, lookback)
 
-    def research_windows(self, symbol, start, end, as_of):
+    def research_windows(self, symbol, start, end, as_of, *, api_confirmation=False):
         with self.storage.connect_read_only() as con, self.storage.transaction(con):
             calendar = calendar_quality(self.storage, con, self.source, end, end, as_of=as_of)
-            target, bars = daily_quality(self.storage, con, symbol, self.source, "none", end, end, as_of)
-            history, forward = self._indicator_window(con, symbol, start, end, as_of)
+            target, bars = daily_quality(self.storage, con, symbol, self.source, "none", end, end, as_of,
+                                         api_confirmation=api_confirmation)
+            history, forward = self._indicator_window(con, symbol, start, end, as_of,
+                                                      api_confirmation=api_confirmation)
         today = as_of.astimezone(MARKET_TZ).date()
         if end == today:
             is_open = end in calendar["days"] if calendar["status"] == "COMPLETE" else None
@@ -343,19 +346,21 @@ class MarketService:
         return {"target": target, "target_bars": bars, "history": history,
                 "history_bars": forward, "market_phase": phase}
 
-    def _indicator_window(self, con, symbol, start, end, as_of):
-        history, bars = daily_quality(self.storage, con, symbol, self.source, "forward", start, end, as_of)
+    def _indicator_window(self, con, symbol, start, end, as_of, *, api_confirmation=False):
+        history, bars = daily_quality(self.storage, con, symbol, self.source, "forward", start, end, as_of,
+                                      api_confirmation=api_confirmation)
         series = history["series"]
         windows = series["request_windows"]
         if history["formal_ready"] and windows and windows[0]["start"] < start:
             history, bars = daily_quality(self.storage, con, symbol, self.source, "forward",
-                                           windows[0]["start"], end, as_of, version=series["run_id"])
+                                           windows[0]["start"], end, as_of, version=series["run_id"],
+                                           api_confirmation=api_confirmation)
         friday = end + timedelta(days=(4 - end.weekday()) % 7) if end.weekday() < 4 else end
         calendar = calendar_quality(self.storage, con, self.source, history["start"], friday, as_of=as_of)
         history["week_calendar_evidence"] = calendar["evidence"]
         return history, bars
 
-    def latest_confirmed_date(self, symbol, start, as_of):
+    def latest_confirmed_date(self, symbol, start, as_of, *, api_confirmation=False):
         end = as_of.astimezone(MARKET_TZ).date()
         with self.storage.connect_read_only() as con, self.storage.transaction(con):
             if schema_version(con) < 3:
@@ -365,9 +370,14 @@ class MarketService:
                 WHERE symbol = ? AND source = ? AND adjustment = 'none'
                   AND trade_date BETWEEN ? AND ? AND verified_at <= ? ORDER BY trade_date DESC
             """, (symbol, self.source, start, end, as_of))
-            for candidate in available:
-                day = candidate["trade_date"]
-                quality, _ = daily_quality(self.storage, con, symbol, self.source, "none", day, day, as_of)
+            days = {candidate["trade_date"] for candidate in available}
+            if api_confirmation:
+                recent, _ = daily_quality(self.storage, con, symbol, self.source, "none", start, end, as_of,
+                                          api_confirmation=True)
+                days.update(row["trade_date"] for row in recent["release_evidence"])
+            for day in sorted(days, reverse=True):
+                quality, _ = daily_quality(self.storage, con, symbol, self.source, "none", day, day, as_of,
+                                           api_confirmation=api_confirmation)
                 if quality["formal_ready"]:
                     return day
         raise DataError("指定范围没有已确认的有效交易日")

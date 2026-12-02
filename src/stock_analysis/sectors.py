@@ -145,7 +145,8 @@ def stored_sector_metrics(storage, con, sector, benchmark, symbol, source, start
     breadth = {"up": 0, "down": 0, "flat": 0}
     ranked = []
     for code in sorted(members):
-        quality, bars = daily_quality(storage, con, code, source, "forward", start, end, as_of)
+        quality, bars = daily_quality(storage, con, code, source, "forward", start, end, as_of,
+                                       api_confirmation=True)
         bars = [bar for bar in bars if bar["trade_date"] in quality["expected_dates"]]
         if (not quality["formal_ready"] or [bar["trade_date"] for bar in bars] != dates
                 or min(bars[0]["close"], bars[-2]["close"], bars[-1]["close"]) <= 0):
