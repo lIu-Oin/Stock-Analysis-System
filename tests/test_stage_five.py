@@ -94,10 +94,10 @@ class StageFiveTests(unittest.TestCase):
         text = "## 报告基本信息" + re.sub(r"\[[^\]\n]*\]", "N/A（隔离样本未提供）", template)
         fields = {
             "股票名称": "合成样本", "股票代码": self.symbol, "所属交易所": "深圳证券交易所",
-            "行情基准日": self.day.isoformat(), "行情状态": "正式收盘",
-            "行情时间戳": datetime.combine(self.day, datetime.min.time(), MARKET_TZ).isoformat(),
-            "数据截止时间": self.cutoff.isoformat(), "报告生成时间": self.now.isoformat(),
-            "行情复权口径": "不复权 / 前复权", "分析周期": "短线", "数据质量评级": frozen["quality_status"],
+            "行情状态": "正式收盘",
+            "数据截止时间": f"{self.day} 15:00",
+            "报告生成时间": self.now.astimezone(MARKET_TZ).strftime("%Y-%m-%d %H:%M"),
+            "分析周期": "短线", "数据质量评级": frozen["quality_status"],
             "主要数据来源": "hithink",
         }
         for field, content in fields.items():
@@ -134,10 +134,11 @@ class StageFiveTests(unittest.TestCase):
         results = workflow.validate(self.storage, task["task_id"], text, manifest, now=self.now)
         self.assertTrue(results["valid"], results)
         self.assertIn("core.close", results["verified_fields"])
-        compact = re.sub(r"(?m)(^\| (?:行情时间戳|数据截止时间|报告生成时间) \| \d{4}-\d{2}-\d{2})[^|]+", r"\1 ", text)
-        compact = re.sub(r"(\d+) CNY(?= \|)", r"\1", compact)
+        compact = re.sub(r"(\d+) CNY(?= \|)", r"\1", text)
         compact = compact.replace("| 成交量 | 100 股 |", "| 成交量 | 0.01 万股 |")
         self.assertTrue(workflow.validate(self.storage, task["task_id"], compact, manifest, now=self.now)["valid"])
+        bad_cutoff = text.replace(f"{self.day} 15:00", f"{self.day} 16:00")
+        self.assertFalse(workflow.validate(self.storage, task["task_id"], bad_cutoff, manifest, now=self.now)["valid"])
         self.assertTrue(workflow.validate(self.storage, task["task_id"], text.replace("\n", "\r\n"),
                                          manifest, now=self.now)["valid"])
         archive = self.archive(task, text, manifest)
@@ -176,7 +177,8 @@ class StageFiveTests(unittest.TestCase):
             (text.replace("| 100 股 |", "| 100 CNY |", 1), manifest),
             (text.replace("### 1.1 核心结论摘要", "### 1.2 一句话总结", 1), manifest),
             (text.replace("N/A（隔离样本未提供）", "N/A", 1), manifest),
-            (text.replace(self.now.isoformat(), (self.now + timedelta(days=1)).isoformat()), manifest),
+            (text.replace(self.now.astimezone(MARKET_TZ).strftime("%Y-%m-%d %H:%M"),
+                          (self.now + timedelta(days=1)).astimezone(MARKET_TZ).strftime("%Y-%m-%d %H:%M")), manifest),
             (text, {**manifest, "data_version": "other"}),
             (text, {**manifest, "plan_version": "other"}),
             ("<script>unsafe</script>\n" + text, manifest),
@@ -264,6 +266,11 @@ class StageFiveTests(unittest.TestCase):
         result = history_refs(self.storage, self.root, self.symbol, self.day, self.cutoff)
         self.assertEqual(result["reports"][0]["status"], "UNVERIFIED_HISTORICAL")
         self.assertTrue(result["reports"][0]["index_present"])
+        report.write_text("| 项目 | 内容 |\n|---|---|\n"
+                          f"| 股票代码 | {self.symbol} |\n| 数据截止时间 | {previous} 15:00 |\n"
+                          f"| 报告生成时间 | {previous} 17:00 |\n", encoding="utf-8")
+        self.assertEqual(history_refs(self.storage, self.root, self.symbol, self.day, self.cutoff)
+                         ["reports"][0]["date"], previous)
         future = history_refs(self.storage, self.root, self.symbol, self.day,
                               self.cutoff - timedelta(days=2))
         self.assertEqual(future["reports"], [])

@@ -9,7 +9,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .models import MARKET_TZ, DataError, stock_code
+from .operations import publish_new_file
 from .report_validation import metadata
+from .report_evidence import report_data_cutoff
 from .storage import MarketStorage
 
 MAX_REPORT_BYTES = 1_000_000
@@ -111,7 +113,9 @@ def history_refs(storage, root, symbol, end, as_of):
             content = _bounded_bytes(path)
             fields = metadata(content.decode("utf-8-sig"))
             generated = fields.get("报告生成时间", "")
-            if fields.get("股票代码") != symbol or fields.get("行情基准日") != day.isoformat() or not generated:
+            report_day_matches = (fields["行情基准日"] == day.isoformat() if "行情基准日" in fields
+                                  else fields.get("数据截止时间") == report_data_cutoff(day))
+            if fields.get("股票代码") != symbol or not report_day_matches or not generated:
                 raise DataError("历史报告身份、日期或时点不可核验")
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", generated):
                 link = linked.get(relative)
@@ -161,7 +165,7 @@ def _atomic_write(path, data, *, replace):
         if replace:
             os.replace(pending, path)
         else:
-            os.link(pending, path)
+            publish_new_file(pending, path)
     finally:
         pending.unlink(missing_ok=True)
 
@@ -213,11 +217,15 @@ def _index_entry(report, path):
     values = [re.sub(r"[|<>\r\n]", " ", item) for item in values]
     close = report["payload"]["core_close"]
     levels = report["payload"]["plan_levels"]
-    thresholds = (f"支撑 {levels['support']['price']} 元，压力 {levels['resistance']['price']} 元；"
-                  if levels else "无可冻结预案；")
-    verification = "预案待后续核验" if levels else "无已冻结预案"
+    thresholds = "，".join(f"{label} {level['price']} 元" for label, level in (levels or {}).items()
+                          if level) or "无可核验价位"
+    verification = "预案待后续核验" if levels else "无可核验预案"
+    if report.get("kind") == "stock_report":
+        thresholds = (f"支撑 {levels['support']['price']} 元，压力 {levels['resistance']['price']} 元"
+                      if levels else "无可冻结预案")
+        verification = "预案待后续核验" if levels else "无已冻结预案"
     return (f"| {report['data_date']} | 个股盘后分析 | {report['quality_status']} {values[0]} | "
-            f"收盘 {close} 元；{thresholds}{values[1]} | {verification}；{values[2]} | [报告](<{path.name}>) |\n")
+            f"收盘 {close} 元；{thresholds}；{values[1]} | {verification}；{values[2]} | [报告](<{path.name}>) |\n")
 
 
 def archive_scope(root, visibility):
@@ -249,34 +257,64 @@ def archive_report(storage, task, report, root, visibility, *, progress=None):
         raise DataError("归档要求当前任务的已验证正式报告证据")
     with MarketStorage(root / ".research_output")._lock("archive"):
         item = _reserve(storage, task, report, root, visibility)
-        target, tracking = _archive_paths(root, item)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        raw = report["payload"]["markdown"].encode("utf-8")
-        if not target.exists():
-            _atomic_write(target, raw, replace=False)
-        if _sha(_bounded_bytes(target)) != item["markdown_hash"]:
-            raise DataError("正式报告文件已存在且内容冲突，已禁止覆盖")
-        _mark(storage, item, "REPORT_WRITTEN")
-        if progress:
-            progress("UPDATE_TRACKING")
-        represented = _index_entry(report, target)
-        if tracking.exists():
-            current = _bounded_bytes(tracking).decode("utf-8-sig")
-        else:
-            current = f"# {report['symbol']} 跟踪档案\n"
-        link = f"](<{target.name}>)"
-        if current.count(link) > 1 or (link in current and represented.strip() not in current.splitlines()):
-            raise DataError("档案已有冲突或重复链接")
-        if link not in current:
-            if INDEX_HEADER in current:
-                index = current.index(INDEX_HEADER) + len(INDEX_HEADER)
-                current = current[:index] + represented + current[index:]
-            else:
-                current = current.rstrip() + "\n\n" + INDEX_HEADER + represented
-            _atomic_write(tracking, _tracking_summary(current, report).encode("utf-8-sig"), replace=True)
-        verified = verify_archive(item, report)
+        verified = _write_archive(item, report, after_report=lambda: _mark(storage, item, "REPORT_WRITTEN"),
+                                  progress=progress)
         _mark(storage, item, "COMPLETE")
         return verified
+
+
+def archive_packet_report(report, root):
+    root = Path(archive_scope(root, "private")["root"])
+    folder = _security_folder(root, report["symbol"], metadata(report["payload"]["markdown"])["股票名称"])
+    stamp = report["data_date"].isoformat()
+    raw = report["payload"]["markdown"].encode("utf-8")
+    digest = _sha(raw)
+    with MarketStorage(root / ".research_output")._lock("archive"):
+        target = folder / f"{folder.name} {stamp}.md"
+        if target.exists() and _sha(_bounded_bytes(target)) != digest:
+            if not report["payload"].get("revision_reason"):
+                raise DataError("同日修订报告必须说明修订原因")
+            revision = 2
+            while True:
+                target = folder / f"{folder.name} {stamp}_修订{revision:02}.md"
+                if not target.exists() or _sha(_bounded_bytes(target)) == digest:
+                    break
+                revision += 1
+        item = {"archive_root": str(root), "report_path": target.relative_to(root).as_posix(),
+                "tracking_path": (folder / TRACKING).relative_to(root).as_posix(),
+                "markdown_hash": digest, "visibility": "private"}
+        return _write_archive(item, report)
+
+
+def _write_archive(item, report, *, after_report=None, progress=None):
+    root = Path(item["archive_root"])
+    target, tracking = _archive_paths(root, item)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    raw = report["payload"]["markdown"].encode("utf-8")
+    if not target.exists():
+        _atomic_write(target, raw, replace=False)
+    if _sha(_bounded_bytes(target)) != item["markdown_hash"]:
+        raise DataError("正式报告文件已存在且内容冲突，已禁止覆盖")
+    if after_report:
+        after_report()
+    if progress:
+        progress("UPDATE_TRACKING")
+    represented = _index_entry(report, target)
+    if tracking.exists():
+        current = _bounded_bytes(tracking).decode("utf-8-sig")
+    else:
+        current = f"# {report['symbol']} 跟踪档案\n"
+    link = f"](<{target.name}>)"
+    if current.count(link) > 1 or (link in current and represented.strip() not in current.splitlines()):
+        raise DataError("档案已有冲突或重复链接")
+    if link not in current:
+        if INDEX_HEADER in current:
+            index = current.index(INDEX_HEADER) + len(INDEX_HEADER)
+            current = current[:index] + represented + current[index:]
+        else:
+            current = current.rstrip() + "\n\n" + INDEX_HEADER + represented
+        _atomic_write(tracking, _tracking_summary(current, report).encode("utf-8-sig"), replace=True)
+    return verify_archive(item, report)
 
 
 def _archive_paths(root, item):

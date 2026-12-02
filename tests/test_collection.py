@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import duckdb
 
 from stock_analysis.collection import collect_stock, five_year_start, migrate_database, read_collected
-from stock_analysis.migrations import migrate
+from stock_analysis.migrations import SCHEMA_VERSION, migrate
 from stock_analysis.models import DataError, ProviderError
 from stock_analysis.providers.raw_hithink import fetch_raw
 from stock_analysis.storage import MarketStorage, SCHEMA
@@ -36,8 +36,9 @@ class CollectionTests(unittest.TestCase):
     def test_upgrade_preserves_existing_evidence_and_is_repeatable(self):
         self._legacy_v1()
         first = self.storage.freeze_evidence("fixture", self.symbol, "hithink", self.end, "B", {"value": 7})
-        self.assertEqual([row["version"] for row in self._upgrade()], [1, 2, 3, 4, 5])
-        self.assertEqual([row["version"] for row in migrate_database(self.storage)], [1, 2, 3, 4, 5])
+        versions = list(range(1, SCHEMA_VERSION + 1))
+        self.assertEqual([row["version"] for row in self._upgrade()], versions)
+        self.assertEqual([row["version"] for row in migrate_database(self.storage)], versions)
         self.assertEqual(self.storage.read_evidence("fixture", self.symbol, "hithink", self.end,
                                                    first["data_version"]), first)
 

@@ -64,6 +64,39 @@ def plan_batch(service, watchlist, first, end, endpoints, *, budget=60, persist_
             "http_budget": budget, "budget_insufficient": total > budget, "shared_groups": len(shared)}
 
 
+def collect_watchlist(service, settings, first, end, endpoints, *, budget, fetch=None):
+    if service.mode == "offline" or not endpoints or not settings.watchlist:
+        raise DataError("批量采集需要联网模式、关注列表和采集端点")
+    if type(budget) is not int or not 1 <= budget <= 500:
+        raise DataError("请求总预算须为 1 至 500")
+    storage = service.storage
+    items = []
+    remaining = budget
+    with storage._lock("batch"):
+        for entry in settings.watchlist:
+            indices, names = _requests(entry, endpoints)
+            if not names or not remaining:
+                items.append({"symbol": entry.symbol, "status": "SKIPPED",
+                              "reason": "缺少端点上下文" if not names else "预算已用尽"})
+                continue
+            result = collect_stock(
+                storage, entry.symbol, first, end, names, indices=indices, fetch=fetch,
+                request_budget=remaining, clock=service.clock, refresh=service.mode == "refresh",
+                persist_endpoints=settings.persist_endpoints, reuse_news=settings.reuse_news,
+            )
+            remaining = max(0, remaining - sum((attempt.get("diagnostics") or {}).get("attempts", 1)
+                                               for attempt in result["attempts"]))
+            reason = result["task_definition"]["stop_reason"]
+            items.append({"symbol": entry.symbol, "status": result["status"], "run_id": result["run_id"],
+                          "reason": reason})
+            if reason in {"AUTH_FAILED", "SDK_UNAVAILABLE", "RATE_LIMITED"}:
+                break
+    complete = len(items) == len(settings.watchlist) and all(
+        item["status"] == "COMPLETE_REQUESTS" for item in items)
+    return {"status": "COMPLETE" if complete else "PARTIAL", "items": items,
+            "remaining_budget": remaining}
+
+
 def run_batch(service, settings, first, end, endpoints=(), *, budget=60, scheduled=False,
               research=True, as_of=None, history_root="doc/个股", fetch=None):
     storage = service.storage

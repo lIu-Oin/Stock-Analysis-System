@@ -329,13 +329,26 @@ class MarketService:
         with self.storage.connect_read_only() as con:
             return daily_series(self.storage, con, symbol, self.source, adjust, start, end, lookback)
 
-    def research_windows(self, symbol, start, end, as_of, *, api_confirmation=False):
+    def research_windows(self, symbol, start, end, as_of, *, api_confirmation=False,
+                         allow_shorter_history=False):
         with self.storage.connect_read_only() as con, self.storage.transaction(con):
             calendar = calendar_quality(self.storage, con, self.source, end, end, as_of=as_of)
             target, bars = daily_quality(self.storage, con, symbol, self.source, "none", end, end, as_of,
                                          api_confirmation=api_confirmation)
             history, forward = self._indicator_window(con, symbol, start, end, as_of,
-                                                      api_confirmation=api_confirmation)
+                                                      api_confirmation=api_confirmation,
+                                                      allow_shorter_history=allow_shorter_history)
+            recent = calendar_quality(self.storage, con, self.source, end - timedelta(days=14), end, as_of=as_of)
+            previous_day = max((day for day in recent["days"] if day < end), default=None)
+            previous = None
+            previous_reason = "缺少可确认的上一交易日"
+            if recent["status"] == "COMPLETE" and previous_day:
+                coverage, previous_bars = daily_quality(
+                    self.storage, con, symbol, self.source, "none", previous_day, previous_day, as_of,
+                    api_confirmation=api_confirmation,
+                )
+                previous = previous_bars[0] if coverage["formal_ready"] and len(previous_bars) == 1 else None
+                previous_reason = None if previous else "上一交易日缺少该股可用的不复权收盘日 K"
         today = as_of.astimezone(MARKET_TZ).date()
         if end == today:
             is_open = end in calendar["days"] if calendar["status"] == "COMPLETE" else None
@@ -344,17 +357,47 @@ class MarketService:
             phase = ("CLOSED_CONFIRMED" if target["formal_ready"] else "NON_TRADING"
                      if calendar["status"] == "COMPLETE" and end not in calendar["days"] else "UNKNOWN")
         return {"target": target, "target_bars": bars, "history": history,
-                "history_bars": forward, "market_phase": phase}
+                "history_bars": forward, "market_phase": phase, "previous_daily": previous,
+                "previous_daily_reason": previous_reason}
 
-    def _indicator_window(self, con, symbol, start, end, as_of, *, api_confirmation=False):
+    def _indicator_window(self, con, symbol, start, end, as_of, *, api_confirmation=False,
+                          allow_shorter_history=False):
         history, bars = daily_quality(self.storage, con, symbol, self.source, "forward", start, end, as_of,
                                       api_confirmation=api_confirmation)
         series = history["series"]
         windows = series["request_windows"]
+        original_bars = bars
+        if allow_shorter_history and history["coverage_status"] == "SOURCE_LIMITED":
+            starts = sorted({item["coverage_start"] for item in history["calendar_evidence"]
+                             if start < item["coverage_start"] <= end})
+            for candidate in starts:
+                calendar = calendar_quality(self.storage, con, self.source, candidate, end, as_of=as_of)
+                if calendar["status"] == "COMPLETE":
+                    history, bars = daily_quality(
+                        self.storage, con, symbol, self.source, "forward", candidate, end, as_of,
+                        api_confirmation=api_confirmation,
+                    )
+                    history.update(requested_start=start, calendar_window_shortened=True)
+                    if (history["formal_ready"] and original_bars
+                            and series.get("consistency") == "SINGLE_RESPONSE"
+                            and series["observation_raw_ids"] == history["series"]["observation_raw_ids"]):
+                        prefix = [row for row in original_bars if row["trade_date"] < candidate]
+                        if prefix and all(row["trade_date"].weekday() < 5 and row["volume"] > 0
+                                          and row["turnover"] > 0 for row in prefix):
+                            history["technical_sample"] = {
+                                "start": prefix[0]["trade_date"], "calendar_verified_from": candidate,
+                                "calendar_unverified_count": len(prefix),
+                                "basis": "同一前复权响应的实际日K，较早区间缺逐日日历完整性证明",
+                            }
+                            bars = prefix + bars
+                    break
         if history["formal_ready"] and windows and windows[0]["start"] < start:
-            history, bars = daily_quality(self.storage, con, symbol, self.source, "forward",
-                                           windows[0]["start"], end, as_of, version=series["run_id"],
-                                           api_confirmation=api_confirmation)
+            extended, extended_bars = daily_quality(
+                self.storage, con, symbol, self.source, "forward", windows[0]["start"], end, as_of,
+                version=series["run_id"], api_confirmation=api_confirmation,
+            )
+            if extended["formal_ready"]:
+                history, bars = extended, extended_bars
         friday = end + timedelta(days=(4 - end.weekday()) % 7) if end.weekday() < 4 else end
         calendar = calendar_quality(self.storage, con, self.source, history["start"], friday, as_of=as_of)
         history["week_calendar_evidence"] = calendar["evidence"]

@@ -237,7 +237,7 @@ class StageFourMetricTests(unittest.TestCase):
             result = prepare_research(service, symbol, day, day, as_of=cutoff)
             self.assertEqual(result["quality_status"], "C")
             packet = result["payload"]
-            self.assertEqual(packet["modules"]["moneyflow"]["status"], "PERMISSION_DENIED")
+            self.assertEqual(packet["modules"]["moneyflow"]["status"], "UNKNOWN")
             self.assertEqual(packet["analysis_modules"]["valuation"]["facts"]["pe_ttm"]["value"], "20")
             self.assertEqual(packet["analysis_modules"]["news"]["coverage"]["visible_items"], 1)
             self.assertTrue(packet["analysis_modules"]["technical_facts"]["coverage"]["input_hash"])

@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
+from stock_analysis.migrations import SCHEMA_VERSION
 from stock_analysis.models import MARKET_TZ, DataError
 from stock_analysis.plans import freeze_plan, verify_plan_touches
 from stock_analysis.report_evidence import TEMPLATE, freeze_report
@@ -36,7 +37,8 @@ class ResearchWorkflowTests(unittest.TestCase):
         self.assertNotEqual(first["data_version"], revised["data_version"])
         self.assertEqual(self.storage.read_evidence(*args[:-1], first["data_version"]), first)
         with self.storage.connect() as con:
-            self.assertEqual(con.execute("SELECT version FROM market_schema_version").fetchall(), [(1,), (2,), (3,), (4,), (5,)])
+            self.assertEqual(con.execute("SELECT version FROM market_schema_version ORDER BY version").fetchall(),
+                             [(version,) for version in range(1, SCHEMA_VERSION + 1)])
             self.assertEqual(con.execute("SELECT count(*) FROM stock_info").fetchone(), (1,))
 
     def test_research_preserves_core_evidence_when_history_incomplete(self):
@@ -70,7 +72,7 @@ class ResearchWorkflowTests(unittest.TestCase):
 
         markdown = TEMPLATE.read_text(encoding="utf-8").split("## 报告基本信息", 1)[1]
         markdown = "## 报告基本信息" + markdown
-        metadata = {"股票代码": self.symbol, "行情基准日": self.end.isoformat(), "数据质量评级": "B"}
+        metadata = {"股票代码": self.symbol, "数据截止时间": f"{self.end} 15:00", "数据质量评级": "B"}
         for field, value in metadata.items():
             markdown = re.sub(rf"(?m)^\| {field} \| .* \|$", f"| {field} | {value} |", markdown)
         markdown = re.sub(r"\[[^\]\n]+\]", "Synthetic fixture", markdown)

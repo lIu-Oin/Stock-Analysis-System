@@ -1,0 +1,151 @@
+"""Persist and query individual research calculations without a workflow task."""
+
+import json
+from dataclasses import asdict
+
+from .evidence import encode_evidence
+from .models import stock_code
+from .price_levels import PARAMETERS, VERSION as LEVEL_VERSION, calculate_levels
+
+
+def price_level_basis(payload, *, parameters=PARAMETERS):
+    indicators = payload["indicators"]
+    bar = payload["target_daily"]
+    return {
+        "value": None, "basis": "前复权历史结构换算为同日不复权交易价格",
+        "inputs": [indicators["input_hash"], indicators["calculation_version"],
+                   payload["history_coverage"].get("series"),
+                   indicators["weekly"]["end_date"], indicators["excluded_weeks"],
+                   {key: bar.get(key) for key in
+                    ("trade_date", "open", "high", "low", "close", "observation_raw_id")}],
+        "window": asdict(parameters), "version": LEVEL_VERSION, "price_adjustment": "none",
+        "start": indicators["input_start"], "end": payload["end"],
+    }
+
+
+def research_price_levels(storage, payload, rows, indicators, *, parameters=PARAMETERS):
+    fact = price_level_basis(payload, parameters=parameters)
+    key = _result_key(payload, "daily", "price_levels.structure", fact)
+    with storage.connect_read_only() as con:
+        stored = _read_result(con, key)
+    if stored:
+        return json.loads(stored[0])
+    return calculate_levels(rows, payload["target_daily"], indicators,
+                            parameters=parameters,
+                            price_facts=payload.get("analysis_modules", {}).get("price_behavior", {}).get("facts"))
+
+
+def _basis(fact):
+    return {key: value for key, value in fact.items()
+            if key not in {"value", "inputs", "as_of", "reason"}}
+
+
+def _result_key(payload, period, metric, fact):
+    identity = {"inputs": fact.get("inputs", []), "basis": _basis(fact)}
+    if metric != "price_levels.structure":
+        identity.update(value=fact["value"], reason=fact.get("reason"))
+    return (payload["security"]["symbol"], payload["source"], payload["end"], period, metric,
+            encode_evidence(fact.get("window"))[1], fact.get("price_adjustment") or "none",
+            encode_evidence(identity)[0], fact.get("version") or payload["analysis_version"])
+
+
+def _read_result(con, key):
+    return con.execute("""
+        SELECT result FROM quant_results
+        WHERE (symbol, source, trade_date, period, metric, parameters, price_basis,
+               input_hash, calculation_version) = (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, key).fetchone()
+
+
+def technical_series_cache(storage, symbol, source, period, bars, parameters, version, calculate):
+    count = 2 if period == "daily" else 12
+    inputs = [{key: row.get(key) for key in ("trade_date", "first_trade_date", "open", "high", "low",
+               "close", "volume", "turnover", "data_version")} for row in bars]
+    fingerprint = encode_evidence(inputs)[0]
+    key = (symbol, source, bars[-1]["trade_date"], period, "technical_series.tail",
+           encode_evidence(parameters)[1], "forward", fingerprint, version)
+    with storage.connect_read_only() as con:
+        cached = _read_result(con, key)
+    if not cached:
+        tail = [{field: row[field] for field in ("values", "na_reasons", "sample_count")}
+                for row in calculate(bars)[-count:]]
+        references = sorted({str(row["observation_raw_id"]) for row in bars if row.get("observation_raw_id")})
+        with storage.connect() as con, storage.transaction(con):
+            con.execute("""
+                INSERT INTO quant_results
+                    (symbol, source, trade_date, period, metric, parameters, price_basis,
+                     input_hash, calculation_version, sample_start, sample_end, source_refs,
+                     calculation_basis, result)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+            """, (*key, bars[0].get("first_trade_date", bars[0]["trade_date"]), bars[-1]["trade_date"],
+                  encode_evidence(references)[1], encode_evidence({"samples": len(bars)})[1],
+                  encode_evidence(tail)[1]))
+            cached = _read_result(con, key)
+    return [{**bar, **computed} for bar, computed in zip(bars[-count:], json.loads(cached[0]), strict=True)]
+
+
+def persist_results(storage, payload):
+    """Write selected calculation outputs and read the exact values back in one transaction."""
+    security = payload.get("security")
+    if not security or payload["data_quality"]["grade"] == "D":
+        return
+    rows = []
+    for module, section in payload["analysis_modules"].items():
+        for name, fact in section.get("facts", {}).items():
+            period = name.split(".", 1)[0] if module == "technical_facts" else "as_of"
+            if module == "technical_facts":
+                indicators = payload["indicators"]
+                fact.update(window=indicators["parameters"], version=indicators["calculation_version"],
+                            start=indicators[period]["start_date"], end=indicators[period]["end_date"])
+            rows.append((period, f"{module}.{name}", fact))
+    levels = payload.get("price_levels")
+    if levels:
+        rows.append(("daily", "price_levels.structure", {
+            **price_level_basis(payload), "window": levels["parameters"], "value": levels,
+        }))
+    verification = payload.get("historical_verification")
+    if verification:
+        rows.append(("daily", "history.plan_verification", {
+            "value": verification if verification["status"] == "COMPLETE" else None,
+            "reason": verification.get("reason"), "basis": "原始报告价位及后续不复权日 K",
+            "inputs": [verification.get("report", {}).get("sha256"), *verification.get("source_refs", [])],
+            "start": verification.get("start"), "end": verification.get("end"),
+        }))
+    if not rows:
+        return
+
+    with storage.connect() as con, storage.transaction(con):
+        for period, metric, fact in rows:
+            references = fact.get("inputs", [])
+            value = fact["value"]
+            key = _result_key(payload, period, metric, fact)
+            con.execute("""
+                INSERT INTO quant_results
+                    (symbol, source, trade_date, period, metric, parameters, price_basis,
+                     input_hash, calculation_version, sample_start, sample_end, source_refs,
+                     calculation_basis, result, missing_reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT DO NOTHING
+            """, (*key, fact.get("start"), fact.get("end"), encode_evidence(references)[1],
+                  encode_evidence(_basis(fact))[1], encode_evidence(value)[1] if value is not None else None,
+                  None if value is not None else fact.get("reason") or "缺少有效输入"))
+            stored, = _read_result(con, key)
+            if metric == "price_levels.structure":
+                payload["price_levels"] = json.loads(stored)
+            elif stored is not None:
+                fact["value"] = json.loads(stored)
+
+
+def query_results(storage, symbol, trade_date, *, metric=None):
+    with storage.connect_read_only() as con:
+        rows = storage.rows(con, """
+            SELECT * FROM quant_results WHERE symbol = ? AND trade_date = ?
+              AND (? IS NULL OR metric = ?)
+            ORDER BY period, metric, calculated_at DESC, input_hash
+        """, (stock_code(symbol), trade_date, metric, metric))
+    for row in rows:
+        for key in ("parameters", "source_refs", "calculation_basis", "result"):
+            if row[key] is not None:
+                row[key] = json.loads(row[key])
+    return rows

@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from .models import DataError
+from .quality import release_cutoff
 
 TEMPLATE = Path(__file__).resolve().parents[2] / "skill" / "研判输出模版 V3.0.md"
 HEADINGS = re.compile(r"^#{2,6} .+$", re.M)
@@ -12,6 +13,10 @@ TABLES = re.compile(r"(?m)^(\|[^\r\n]+\|)\s*\n\|[ :|\-]+\|[ \t]*$")
 
 def _table_headers(text):
     return [tuple(cell.strip() for cell in row.strip("|").split("|")) for row in TABLES.findall(text)]
+
+
+def report_data_cutoff(day):
+    return release_cutoff(day).strftime("%Y-%m-%d %H:%M")
 
 
 def freeze_report(storage, research, markdown, *, plan_version=None):
@@ -35,7 +40,7 @@ def freeze_report(storage, research, markdown, *, plan_version=None):
         if row.startswith("|") and row.count("|") == 3:
             field, value = row.strip("|").split("|")
             metadata[field.strip()] = value.strip()
-    expected = {"股票代码": key[0], "行情基准日": key[2].isoformat(),
+    expected = {"股票代码": key[0], "数据截止时间": report_data_cutoff(key[2]),
                 "数据质量评级": inputs["quality_status"]}
     if any(metadata.get(name) != value for name, value in expected.items()):
         raise DataError("报告代码、行情基准日或评级与冻结输入不一致")

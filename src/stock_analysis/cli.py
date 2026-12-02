@@ -5,6 +5,7 @@ import platform
 import sys
 from datetime import date, datetime
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from uuid import UUID
 
 import duckdb
@@ -15,20 +16,24 @@ from .collection import (
 )
 from .models import DataError, MarketError, iso_date
 from .config import MODES, Settings
-from .automatic_research import STOCK_INPUT, analyze_task, handoff, resolve, run as prepare_agent
+from .evaluation import price_level_stats
+from .automatic_research import STOCK_INPUT, handoff, resolve, run as prepare_agent
 from .archive import REPO
-from .batch import plan_batch, run_batch
+from .batch import collect_watchlist, plan_batch
 from .operational_log import configure as configure_operation_log
 from .operations import backup_database, health_details, restore_drill, space_status
+from .packet_report import process_report
+from .web_moneyflow import verify_moneyflow
 from .repository import inspect_data
 from .providers.hithink import HiThinkProvider, SDK_COMMIT, SDK_ROOT
 from .quality_store import dispatch_import as import_quality, register_import as register_quality_import
+from .quant_results import query_results
 from .queries import QUERIES, _index_code, query_params, register_queries
-from .research import prepare_research
+from .research import build_research_inputs, prepare_research
 from .sectors import prepare_sector
 from .services import MarketService
 from .storage import MarketStorage
-from .workflow import dispatch as dispatch_workflow, register_commands as register_workflow
+from .workflow import _read_json, _read_text, dispatch as dispatch_workflow, register_commands as register_workflow
 
 
 def _parse_date(value):
@@ -55,11 +60,20 @@ def _parser():
     doctor.add_argument("--online", action="store_true", help="显式执行有限鉴权探测")
     commands.add_parser("status", help="查看数据库状态")
     register_quality_import(commands, _parse_date)
-    automatic = commands.add_parser("analyze", help="准备并交付个股盘后冻结证据")
+    automatic = commands.add_parser("analyze", help="准备个股盘后临时研判数据包")
     automatic.add_argument("symbol", nargs="?")
     automatic.add_argument("--retry-analysis", "--task-id", metavar="TASK_ID", help="回读既有冻结研究包")
-    automatic.add_argument("--unattended", action="store_true", help="显式授权外部模型无人值守成稿")
+    automatic.add_argument("--legacy", action="store_true", help=argparse.SUPPRESS)
     automatic.add_argument("--request-budget", type=int, help="本次 HTTP 请求预算")
+    automatic.add_argument("--packet-out", type=Path, help="保存 UTF-8 临时 JSON 到新文件")
+    report = commands.add_parser("report", help="使用同一数据包校验并可选归档 V3.0 报告")
+    report.add_argument("--packet", required=True, help="传 - 从标准输入读取 analyze 的 UTF-8 JSON，也支持已有文件")
+    report.add_argument("--markdown", required=True)
+    report.add_argument("--archive", action="store_true", help="校验通过后归入私有目录")
+    report.add_argument("--revision", help="同日修订原因")
+    flow = commands.add_parser("verify-moneyflow", help="核对官网盘后资金流证据，核验通过后可入库")
+    flow.add_argument("--evidence", required=True, help="证据 JSON 文件或 -（标准输入）")
+    flow.add_argument("--commit", action="store_true", help="将核验通过的记录写入 DuckDB")
     commands.add_parser("resolve", help="唯一识别 A 股证券").add_argument("query")
     migration = commands.add_parser("migrate-db", help="显式升级已有 DuckDB")
     migration.add_argument("--allow-existing", action="store_true", help="授权升级当前解析出的已有库")
@@ -117,6 +131,13 @@ def _parser():
     research.add_argument("--sector", type=_index_code)
     research.add_argument("--benchmark", type=_index_code)
     research.add_argument("--sync", action="store_true", help="按本次范围同步目标日行情和前复权历史")
+    research.add_argument("--quant", action="store_true", help="保存量化结果并输出研判输入")
+    quant = commands.add_parser("quant-results", help="按证券及交易日查询量化结果")
+    stats = commands.add_parser("price-level-stats", help="按档位统计原报告价位的次日验证")
+    stats.add_argument("symbol")
+    quant.add_argument("symbol")
+    quant.add_argument("date", type=_parse_date)
+    quant.add_argument("--metric")
     sector = commands.add_parser("prepare-sector", help="比较板块与基准，并按本地成分股表现排序")
     sector.add_argument("sector", type=_index_code)
     sector.add_argument("benchmark", type=_index_code)
@@ -143,16 +164,12 @@ def _parser():
                                  help="获取交易所日历并核验本地日K覆盖；无法确认时停算")
         if name == "sync":
             command.add_argument("--refresh", action="store_true", help="刷新整个指定窗口")
-    batch = commands.add_parser("batch", help="关注列表预演、采集或研判")
+    batch = commands.add_parser("batch", help="关注列表批量采集")
     batch.add_argument("--start", type=_parse_date, required=True)
     batch.add_argument("--end", type=_parse_date, required=True)
-    batch.add_argument("--as-of", type=datetime.fromisoformat)
     batch.add_argument("--endpoint", choices=ENDPOINTS, action="append", default=[])
     batch.add_argument("--request-budget", type=int)
     batch.add_argument("--dry-run", action="store_true")
-    batch.add_argument("--scheduled", action="store_true")
-    batch.add_argument("--collection-only", action="store_true")
-    batch.add_argument("--history-root", default="doc/个股")
     backup = commands.add_parser("backup-db", help="一致性备份到一个新文件")
     backup.add_argument("--to")
     restore = commands.add_parser("restore-drill", help="核验备份并恢复到一个新文件")
@@ -241,13 +258,27 @@ def main(argv=None):
         service = MarketService(storage, provider, mode=mode)
         if args.command == "analyze":
             if args.retry_analysis:
-                result = (analyze_task(storage, args.retry_analysis, now=service.clock, offline=mode == "offline",
-                                       archive_root=REPO / settings.private_archive_root)
-                          if args.unattended else handoff(storage, args.retry_analysis))
+                result = handoff(storage, args.retry_analysis)
             else:
-                result = prepare_agent(service, args.symbol, settings=settings, unattended=args.unattended,
-                                       budget=args.request_budget)
+                result = prepare_agent(service, args.symbol, settings=settings,
+                                       budget=args.request_budget, temporary=not args.legacy)
             exit_code = int(result["status"] not in ("EVIDENCE_READY", "COMPLETE"))
+            if args.packet_out and "packet" in result:
+                with args.packet_out.open("x", encoding="utf-8") as stream:
+                    json.dump(result, stream, ensure_ascii=False, allow_nan=False, default=_json_default)
+        elif args.command == "report":
+            if args.packet == "-" and hasattr(sys.stdin, "reconfigure"):
+                sys.stdin.reconfigure(encoding="utf-8")
+            result = process_report(_read_json(args.packet, stdin=sys.stdin), _read_text(args.markdown), now=service.clock(),
+                                    archive_root=REPO / settings.private_archive_root if args.archive else None,
+                                    revision=args.revision)
+            exit_code = int(not result.get("valid") and result.get("state") != "COMPLETE")
+        elif args.command == "verify-moneyflow":
+            if args.evidence == "-" and hasattr(sys.stdin, "reconfigure"):
+                sys.stdin.reconfigure(encoding="utf-8")
+            result = verify_moneyflow(storage, _read_json(args.evidence, stdin=sys.stdin), now=service.clock(),
+                                      commit=args.commit)
+            exit_code = int(result["status"] != "VERIFIED")
         elif args.command == "resolve":
             result = {"status": "IDENTIFIED", "symbol": resolve(service, args.query)}
         elif args.command == "workflow":
@@ -261,11 +292,8 @@ def main(argv=None):
                 result = plan_batch(service, settings.watchlist, args.start, args.end, args.endpoint,
                                     budget=budget, persist_endpoints=settings.persist_endpoints, reuse_news=settings.reuse_news)
             else:
-                result = run_batch(service, settings, args.start, args.end, args.endpoint,
-                                   budget=budget, scheduled=args.scheduled,
-                                   research=not args.collection_only, as_of=args.as_of,
-                                   history_root=args.history_root)
-                exit_code = int(result["status"] in ("PARTIAL", "CALENDAR_UNVERIFIED"))
+                result = collect_watchlist(service, settings, args.start, args.end, args.endpoint, budget=budget)
+                exit_code = int(result["status"] == "PARTIAL")
         elif args.command == "backup-db":
             result = backup_database(storage, args.to)
         elif args.command == "restore-drill":
@@ -313,10 +341,19 @@ def main(argv=None):
         elif args.command == "prepare-research":
             if bool(args.sector) != bool(args.benchmark):
                 raise DataError("板块与基准指数须同时指定")
-            result = prepare_research(service, args.symbol, args.start, args.end, sync=args.sync or mode == "refresh",
-                                      as_of=args.as_of, sector=args.sector, benchmark=args.benchmark,
-                                      api_confirmation=True)
-            exit_code = int(result["quality_status"] == "D")
+            options = {"sync": args.sync or mode == "refresh", "as_of": args.as_of, "sector": args.sector,
+                       "benchmark": args.benchmark, "api_confirmation": True}
+            if args.quant:
+                result = build_research_inputs(service, args.symbol, args.start, args.end,
+                                               persist=True, level_parameters=settings.price_levels, **options)
+                exit_code = int(result["data_quality"]["grade"] == "D")
+            else:
+                result = prepare_research(service, args.symbol, args.start, args.end, **options)
+                exit_code = int(result["quality_status"] == "D")
+        elif args.command == "quant-results":
+            result = query_results(storage, args.symbol, args.date, metric=args.metric)
+        elif args.command == "price-level-stats":
+            result = price_level_stats(storage, args.symbol)
         elif args.command == "prepare-sector":
             result = prepare_sector(service, args.sector, args.benchmark, args.start, args.end, as_of=args.as_of)
         elif args.command == "technical-indicators":
@@ -341,7 +378,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, default=_json_default))
     except MarketError as exc:
         logging.error("%s", exc)
-        recovery = {"analyze": "doctor / init / analyze --task-id TASK_ID",
+        recovery = {"analyze": "doctor / status / analyze <代码>",
                     "resolve": "检查证券名称或提供带交易所后缀的代码",
                     "collect-stock": "collection-status RUN_ID / collect-stock --resume RUN_ID",
                     "workflow": "workflow status TASK_ID / workflow resume TASK_ID / workflow archive TASK_ID"}

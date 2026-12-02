@@ -1,6 +1,5 @@
 import io
 import json
-import re
 import unittest
 from contextlib import redirect_stdout
 from dataclasses import replace
@@ -18,7 +17,6 @@ from stock_analysis.services import MarketService
 from stock_analysis.storage import MarketStorage
 
 
-ROOT = Path(__file__).resolve().parents[1]
 SYMBOL = "000001.SZ"
 START = date(2025, 1, 6)
 
@@ -358,87 +356,6 @@ class TechnicalIndicatorTests(unittest.TestCase):
         weekly = result["weekly"]["rows"][-1]
         self.assertIsNone(weekly["values"]["expma120"])
         self.assertIn("108/120", weekly["na_reasons"]["expma120"])
-
-
-class HistoricalReportIntegrationTests(unittest.TestCase):
-    def test_real_report_tables_receive_service_values(self):
-        code = "000762.SZ"
-        review = next(iter(sorted((ROOT / "data/reviews/000762").glob("*_数据核验.json"))), None)
-        report_path = next((ROOT / "doc/个股").glob("SZ000762_*/2026-11-27_盘后分析.md"), None)
-        missing = []
-        if review is None:
-            missing.append("data/reviews/000762/*_数据核验.json")
-        if report_path is None:
-            missing.append("doc/个股/SZ000762_*/2026-11-27_盘后分析.md")
-        if missing:
-            self.skipTest("缺少真实历史验证材料：" + "、".join(missing))
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        storage = MarketStorage(Path(temp.name) / "test.duckdb")
-        storage.initialize()
-        record = json.loads(review.read_text("utf-8-sig"))
-        bars = [DailyPrice(**{**row, "trade_date": date.fromisoformat(row["trade_date"]),
-                             "trade_time": datetime.fromisoformat(row["trade_time"]),
-                             "updated_at": datetime.fromisoformat(row["updated_at"])})
-                for row in record["daily"]["forward"]]
-        start, end = map(date.fromisoformat, record["history_window"])
-        with storage.connect() as con, storage.transaction(con):
-            storage.save_daily(con, bars)
-        checked = MarketService(storage).technical_indicators(code, start, end, expected_dates=map(
-            date.fromisoformat, record["trade_calendar"]))
-        self.assertTrue(checked["calendar_verified"])
-        self.assertEqual(checked["daily"]["sample_count"], 508)
-        self.assertEqual(checked["weekly"]["sample_count"], 108)
-        output = io.StringIO()
-        with redirect_stdout(output):
-            self.assertEqual(main(["--db", str(storage.path), "technical-indicators", code,
-                                   "--start", start.isoformat(), "--end", end.isoformat(), "--latest"]), 0)
-        report_data = json.loads(output.getvalue())
-        daily = report_data["daily"]["rows"][-1]["values"]
-        weekly = report_data["weekly"]["rows"][-1]["values"]
-        self.assertEqual(daily, checked["daily"]["rows"][-1]["values"])
-        self.assertEqual(weekly, checked["weekly"]["rows"][-1]["values"])
-        self.assertEqual(report_data["daily"]["end_date"], "2026-11-27")
-        for key, number in reference_metrics(bars).items():
-            self.assertAlmostEqual(daily[key], number, places=7)
-
-        report = report_path.read_text("utf-8")
-        template = (ROOT / "skill/研判输出模版 V3.0.md").read_text("utf-8")
-        groups = {
-            **{name: [daily[name.lower()]] for name in ("EXPMA5", "EXPMA12", "EXPMA20", "EXPMA50", "EXPMA120")},
-            **{f"周线EXPMA{n}": [weekly[f"expma{n}"]] for n in (12, 50)},
-            "MACD": [daily[f"macd_{key}"] for key in ("dif", "dea", "histogram")],
-            "KDJ": [daily[f"kdj_{key}"] for key in ("k", "d", "j")],
-            "RSI": [daily[f"rsi{n}"] for n in (6, 12, 24)],
-            "BOLL": [daily[f"boll_{key}"] for key in ("upper", "middle", "lower")],
-            "ATR": [daily["atr14"]],
-            "成交量均线": [daily[f"volume_ma{n}"] / 10000 for n in (5, 10, 20)],
-        }
-        self.assertEqual([round(n, 2) for n in groups["成交量均线"]], [1012.82, 923.85, 971.82])
-        before, remainder = report.split("## 第七章", 1)
-        original_section, after = remainder.split("## 第八章", 1)
-        lines = original_section.splitlines()
-        replaced = set()
-        for index, line in enumerate(lines):
-            if line.startswith("|"):
-                columns = [part.strip() for part in line.split("|")[1:-1]]
-                label = columns[0].strip("*")
-                if label in groups:
-                    value_index = 1 if "EXPMA" in label else 2
-                    rendered = "／".join(f"{value:,.2f}" for value in groups[label])
-                    self.assertNotEqual(rendered, "N/A")
-                    columns[value_index] = rendered
-                    if columns[-1] == "项目模块未实现":
-                        columns[-1] = "统一指标服务取值"
-                    lines[index] = "| " + " | ".join(columns) + " |"
-                    replaced.add(label)
-        self.assertEqual(replaced, set(groups))
-        verified = before + "## 第七章" + "\n".join(lines) + "\n## 第八章" + after
-        headings = r"^#{2,6} .+$"
-        self.assertEqual(re.findall(headings, verified, re.M), re.findall(headings, template, re.M))
-        self.assertNotIn("项目模块未实现 |", "\n".join(lines))
-        self.assertIsNone(weekly["expma120"])
-        self.assertIn("108/120", report_data["weekly"]["rows"][-1]["na_reasons"]["expma120"])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from .models import DataError
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 API_SCHEMA = """
 CREATE TABLE api_sync_runs (
@@ -125,6 +125,22 @@ CREATE TABLE report_archives (
 """
 
 
+QUANT_SCHEMA = """
+CREATE TABLE quant_results (
+    symbol VARCHAR NOT NULL, source VARCHAR NOT NULL, trade_date DATE NOT NULL,
+    period VARCHAR NOT NULL, metric VARCHAR NOT NULL, parameters VARCHAR NOT NULL,
+    price_basis VARCHAR NOT NULL, input_hash VARCHAR NOT NULL,
+    calculation_version VARCHAR NOT NULL, calculated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    sample_start DATE, sample_end DATE, source_refs JSON NOT NULL,
+    calculation_basis JSON NOT NULL, result JSON, missing_reason VARCHAR,
+    CHECK (sample_start <= sample_end),
+    CHECK ((result IS NULL) <> (missing_reason IS NULL)),
+    PRIMARY KEY (symbol, source, trade_date, period, metric, parameters,
+                 price_basis, input_hash, calculation_version)
+);
+"""
+
+
 def schema_version(connection):
     tables = {name for name, in connection.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
@@ -189,6 +205,17 @@ def schema_version(connection):
         if (history[4].get("migration_name") != "research_workflow" or
                 history[4].get("checksum") != sha256(WORKFLOW_SCHEMA.encode("utf-8")).hexdigest()):
             raise DataError("数据库 V5 迁移校验值不匹配")
+    if versions[-1] >= 6:
+        if (keys.get("quant_results") != (
+                "symbol", "source", "trade_date", "period", "metric", "parameters",
+                "price_basis", "input_hash", "calculation_version")
+                or history[5].get("migration_name") != "quant_results"
+                or history[5].get("checksum") != sha256(QUANT_SCHEMA.encode("utf-8")).hexdigest()):
+            raise DataError("数据库 V6 量化结果表或迁移校验值不匹配")
+        connection.execute("""
+            SELECT calculated_at, sample_start, sample_end, source_refs,
+                   calculation_basis, result, missing_reason FROM quant_results LIMIT 0
+        """)
     return versions[-1]
 
 
@@ -249,4 +276,11 @@ def migrate(connection, target=SCHEMA_VERSION):
             INSERT INTO market_schema_version(version, migration_name, checksum)
             VALUES (5, 'research_workflow', ?)
         """, (sha256(WORKFLOW_SCHEMA.encode("utf-8")).hexdigest(),))
+        version = 5
+    if version == 5 and target >= 6:
+        connection.execute(QUANT_SCHEMA)
+        connection.execute("""
+            INSERT INTO market_schema_version(version, migration_name, checksum)
+            VALUES (6, 'quant_results', ?)
+        """, (sha256(QUANT_SCHEMA.encode("utf-8")).hexdigest(),))
     schema_version(connection)

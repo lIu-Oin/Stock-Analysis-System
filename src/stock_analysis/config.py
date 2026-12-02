@@ -8,8 +8,36 @@ import tomllib
 from .models import DataError, stock_code
 from .endpoint_registry import REGISTRY, RESEARCH_ENDPOINTS
 from .queries import _index_code
+from .price_levels import PARAMETERS, LevelParameters
 
 MODES = ("offline", "auto", "refresh")
+PRICE_LEVEL_RANGES = {
+    "lookback": (int, 20, 250),
+    "pivot_radius": (int, 1, 10),
+    "cluster_atr": (float, 0.05, 2.0),
+    "breakout_atr": (float, 0.0, 3.0),
+    "recent_days": (int, 1, 120),
+    "platform_days": (int, 3, 60),
+    "platform_atr": (float, 0.25, 8.0),
+    "volume_multiple": (float, 1.0, 5.0),
+    "retest_days": (int, 1, 30),
+    "reversal_atr": (float, 0.1, 5.0),
+    "far_distance_atr": (float, 0.5, 10.0),
+}
+
+
+def _price_levels(raw):
+    if not isinstance(raw, dict) or raw.keys() - PRICE_LEVEL_RANGES.keys():
+        raise DataError("支撑压力配置 price_levels 含未知字段或不是配置表")
+    for name, value in raw.items():
+        kind, low, high = PRICE_LEVEL_RANGES[name]
+        types = (int,) if kind is int else (int, float)
+        if type(value) not in types or not low <= value <= high:
+            raise DataError(f"price_levels.{name} 须为 {low} 至 {high} 的{'整数' if kind is int else '数字'}")
+    result = LevelParameters(**{name: PRICE_LEVEL_RANGES[name][0](value) for name, value in raw.items()})
+    if result.platform_days >= result.lookback or 2 * result.pivot_radius >= result.lookback:
+        raise DataError("price_levels.lookback 须大于 platform_days 和 pivot_radius 的两倍")
+    return result
 
 
 @dataclass(frozen=True)
@@ -61,6 +89,7 @@ class Settings:
     batch_budget: int = 60
     reuse_news: bool = True
     private_archive_root: str = "data/private_reports/个股"
+    price_levels: LevelParameters = PARAMETERS
 
     @classmethod
     def load(cls, path=None):
@@ -78,10 +107,11 @@ class Settings:
         except (OSError, ValueError):
             raise DataError(f"无法读取项目配置：{path}") from None
         if values.keys() - {"version", "database", "mode", "watchlist", "schedule", "evaluation_windows",
-                            "log_level", "log_file", "collection", "archive"}:
+                            "log_level", "log_file", "collection", "archive", "price_levels"}:
             raise DataError("项目配置包含未知字段")
         collection = values.pop("collection", {})
         archive = values.pop("archive", {})
+        values["price_levels"] = _price_levels(values.get("price_levels", {}))
         if not isinstance(collection, dict) or collection.keys() - {
             "endpoints", "persist_endpoints", "history_years", "request_budget", "batch_budget", "reuse_news"
         }:

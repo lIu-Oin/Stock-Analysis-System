@@ -29,7 +29,7 @@ def module(facts, *, reason=None, coverage=None, freshness="UNKNOWN", complete=F
             "freshness": freshness, "conflicts": list(conflicts), "analysis_version": ANALYSIS_VERSION}
 
 
-def price_behavior(rows, target, indicators, *, series, as_of):
+def price_behavior(rows, target, indicators, *, series, as_of, previous_daily=None):
     """Use only the independently gated adjusted history and unadjusted target."""
     refs = [series["series_version"]] if series and series.get("series_version") else []
     facts = {}
@@ -44,10 +44,39 @@ def price_behavior(rows, target, indicators, *, series, as_of):
 
     closes = [row["close"] for row in rows]
     last = closes[-1] if closes else None
+    prior_volume = previous_daily.get("volume") if previous_daily else None
+    facts["volume_vs_previous_session_pct"] = fact(
+        (target["volume"] / prior_volume - 1) * 100 if target and prior_volume and prior_volume > 0 else None,
+        "%", "当天实际成交量 / 上一交易日实际成交量 − 1",
+        inputs=[bar.get("observation_raw_id") for bar in (previous_daily, target) if bar],
+        price_adjustment="none", start=previous_daily["trade_date"] if previous_daily else None,
+        end=target["trade_date"] if target else None, as_of=as_of,
+        reason="上一交易日实际成交量未取得或为零",
+    )
     for window in (1, 3, *RETURN_WINDOWS):
         ready = len(closes) > window and min(closes[-(window + 1)], last) > 0
         add(f"return_{window}", (last / closes[-(window + 1)] - 1) * 100 if ready else None,
             "%", "末端收盘价 / N 个有效交易日前收盘价 − 1", window=window + 1)
+    for suffix, offset in (("current", 1), ("previous", 2)):
+        comparable = len(rows) >= offset + 1 and rows[-offset - 1]["close"] > 0
+        reference = rows[-offset - 1]["close"] if comparable else None
+        bar = rows[-offset] if comparable else None
+        add(f"session_return_{suffix}", (bar["close"] / reference - 1) * 100 if bar else None,
+            "%", "该交易日收盘价 / 前一有效交易日收盘价 − 1", window=offset + 1)
+        add(f"session_amplitude_{suffix}", (bar["high"] - bar["low"]) / reference * 100 if bar else None,
+            "%", "该交易日高低价差 / 前一有效交易日收盘价", window=offset + 1)
+    if target and all(target.get(key) is not None for key in ("open", "high", "low", "close")):
+        opening, high, low, close = (target[k] for k in ("open", "high", "low", "close"))
+        for key, value, unit, basis in (
+            ("candle_body", abs(close - opening), "CNY", "收盘与开盘的绝对价差"),
+            ("upper_shadow", high - max(opening, close), "CNY", "最高价减去开盘和收盘中的较高值"),
+            ("lower_shadow", min(opening, close) - low, "CNY", "开盘和收盘中的较低值减去最低价"),
+            ("candle_close_position", (close - low) / (high - low) if high > low else None,
+             "比值", "收盘与最低的价差 / 最高与最低的价差"),
+        ):
+            facts[key] = fact(value, unit, basis, inputs=[target.get("observation_raw_id")],
+                              price_adjustment="none", start=target["trade_date"], end=target["trade_date"],
+                              source=target.get("source"), as_of=as_of)
     for window in (1, 3, 5, 10, 20):
         for field in ("volume", "turnover"):
             prior = sum(row[field] for row in rows[-2 * window:-window])
@@ -92,14 +121,20 @@ def price_behavior(rows, target, indicators, *, series, as_of):
     atr = values.get("atr14")
     add("atr_price_pct", 100 * atr / last if atr is not None and last > 0 else None,
         "%", "ATR14 / 同口径收盘价")
-    derived = calculate(rows)[-1] if rows else {}
+    derived = calculate(rows) if rows else []
     prior_volume = [row["volume"] for row in rows[-22:-1]]
-    ratio = derived.get("volume_ratio_21") if target and rows and target["trade_date"] == rows[-1]["trade_date"] and (
+    ratio = derived[-1].get("volume_ratio_21") if target and rows and target["trade_date"] == rows[-1]["trade_date"] and (
         target["volume"] == rows[-1]["volume"]
     ) else None
     add("local_volume_ratio_21", ratio, "倍", "完整目标日成交量 / 前 21 根有效日 K 成交量均值",
         window=22, reason="缺目标日同口径完整成交量、前 21 根样本或前均量为零",
         target_raw_id=target.get("observation_raw_id") if target else None)
+    previous_ratio = derived[-2].get("volume_ratio_21") if len(derived) >= 23 else None
+    add("previous_local_volume_ratio_21", previous_ratio, "倍",
+        "上一有效交易日成交量 / 该交易日前 21 根有效日 K 成交量均值", window=23)
+    add("local_volume_ratio_day_change", ratio - previous_ratio
+        if ratio is not None and previous_ratio is not None else None, "倍",
+        "当日量比减去上一有效交易日同口径量比", window=23)
     add("average_volume_21", sum(prior_volume) / 21 if len(prior_volume) == 21 else None,
         "股", "前 21 根有效日 K 成交量算术平均，不含当日", window=22)
     for window in (5, 10, 20):
@@ -120,11 +155,15 @@ def price_behavior(rows, target, indicators, *, series, as_of):
     prev_short, prev_long = prior.get("expma12"), prior.get("expma50")
     add("expma12_slope", short - prev_short if short is not None and prev_short is not None else None,
         "CNY/交易日", "相邻两根日K的 EXPMA12 差")
+    add("expma50_slope", long - prev_long if long is not None and prev_long is not None else None,
+        "CNY/交易日", "相邻两根日K的 EXPMA50 差")
     cross = None
     if all(value is not None for value in (short, long, prev_short, prev_long)):
         before, after = direction(prev_short, prev_long), direction(short, long)
         cross = "上穿" if before <= 0 < after else "下穿" if before >= 0 > after else "无新交叉"
     add("expma12_50_cross", cross, "状态", "检查相邻两根日K的 EXPMA12 与 EXPMA50 排列")
+    add("expma12_50_spread_change", abs(short - long) - abs(prev_short - prev_long) if cross is not None else None,
+        "CNY", "今日双线绝对距离减去上一交易日双线绝对距离")
     for key, field in (("price_streak", "close"), ("volume_streak", "volume")):
         pairs = [(before[field], after[field]) for before, after in zip(rows, rows[1:])]
         trend = direction(pairs[-1][1], pairs[-1][0]) if pairs else 0
@@ -335,6 +374,7 @@ def technical_facts(indicators, *, as_of):
         if not rows:
             continue
         last = rows[-1]
+        previous = rows[-2]["values"] if len(rows) >= 2 else {}
         for name, value in last["values"].items():
             unit = ("%" if name.endswith("_pct") else "股" if name.startswith("volume_")
                     else "指标值" if name.startswith(("rsi", "kdj_")) else "CNY")
@@ -344,5 +384,15 @@ def technical_facts(indicators, *, as_of):
                 as_of=as_of, data_date=last["trade_date"], sample_count=last["sample_count"],
                 price_adjustment="forward", reason=last["na_reasons"].get(name),
             )
+            if name.startswith("expma") and name[5:].isdigit():
+                prior = previous.get(name)
+                direction = None if value is None or prior is None else (
+                    "向上" if value > prior else "向下" if value < prior else "走平"
+                )
+                result[f"{period}.{name}_direction"] = fact(
+                    direction, "状态", "比较该周期最近两根已核验 K 线的同口径 EXPMA",
+                    inputs=[indicators["input_hash"]], data_date=last["trade_date"],
+                    price_adjustment="forward", as_of=as_of,
+                )
     return module(result, reason="缺少有效交易周期或指标预热样本",
                   coverage={"input_start": indicators["input_start"], "input_hash": indicators["input_hash"]})

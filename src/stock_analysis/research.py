@@ -1,6 +1,7 @@
-"""Prepare and freeze the verified core of an individual-stock research input."""
+"""Build verified research inputs and support the legacy evidence reader."""
 
 from datetime import datetime, time
+from functools import partial
 
 import duckdb
 
@@ -10,8 +11,11 @@ from .analysis_metrics import (
 )
 from .indicators import calculate_technical
 from .models import MARKET_TZ, DataError, MarketError, stock_code, validate_window
+from .price_levels import PARAMETERS
+from .quant_results import persist_results, research_price_levels, technical_series_cache
 from .repository import record_versions
 from .sectors import stored_sector_metrics
+from .web_moneyflow import stored_moneyflow
 
 
 def grade_research(modules):
@@ -64,16 +68,12 @@ def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
                 results[name] = load()
             except (MarketError, ArithmeticError, duckdb.Error, KeyError, ValueError, TypeError) as exc:
                 results[name] = module({}, reason=f"模块回读或计算失败（{type(exc).__name__}）")
-    results["moneyflow"] = {
-        **module({}, reason="同花顺资金流端点为客户端专用，当前缺少可核验资金流"),
-        "status": "PERMISSION_DENIED",
-    }
     return results
 
 
-def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
-                     sector=None, benchmark=None, workflow_id=None, historical_research=None,
-                     api_confirmation=False):
+def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of=None,
+                          sector=None, benchmark=None, api_confirmation=False, persist=False,
+                          allow_shorter_history=False, level_parameters=PARAMETERS):
     symbol = stock_code(symbol)
     now = service.clock()
     if as_of is not None and (as_of.utcoffset() is None or as_of > now):
@@ -109,7 +109,8 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
         cutoff = service.clock()
 
     try:
-        windows = service.research_windows(symbol, start, end, cutoff, api_confirmation=api_confirmation)
+        windows = service.research_windows(symbol, start, end, cutoff, api_confirmation=api_confirmation,
+                                           allow_shorter_history=allow_shorter_history)
         verification_error = None
     except MarketError as exc:
         windows = {"target": {}, "target_bars": [], "history": {}, "history_bars": [], "market_phase": "UNKNOWN"}
@@ -131,11 +132,24 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
     forward = windows["history_bars"]
     expected = set(history.get("expected_dates", []))
     accepted_forward = [row for row in forward if row["trade_date"] in expected] if history_ready else []
+    technical_sample = history.get("technical_sample")
+    observed_before = technical_sample["calendar_verified_from"] if technical_sample else None
+    technical_rows = forward if observed_before else accepted_forward
+    technical_dates = expected | {row["trade_date"] for row in technical_rows
+                                  if observed_before and row["trade_date"] < observed_before}
+    cache = (partial(technical_series_cache, service.storage, symbol, service.source)
+             if persist and all(modules[key]["status"] == "COMPLETE"
+                                for key in ("security", "target_date", "target_daily")) else None)
     indicators = calculate_technical(
-        accepted_forward, symbol=symbol, source=service.source, start=history.get("start", start), end=end,
-        expected_dates=expected, calendar_evidence=history.get("week_calendar_evidence"),
+        technical_rows, symbol=symbol, source=service.source,
+        start=technical_sample["start"] if technical_sample else history.get("start", start), end=end,
+        expected_dates=technical_dates, calendar_evidence=history.get("week_calendar_evidence"),
         load_error=None if history_ready else modules["history"]["reason"],
+        series_cache=cache,
+        observed_before=observed_before,
     )
+    if technical_sample:
+        indicators["technical_sample"] = technical_sample
     indicators["series"] = history.get("series")
     daily = indicators["daily"]["rows"]
     weekly = indicators["weekly"]["rows"]
@@ -147,9 +161,13 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
     analytics = {}
     if all(modules[name]["status"] == "COMPLETE" for name in ("security", "target_date", "target_daily")):
         analytics = _auxiliary(service.storage, symbol, service.source, start, end, cutoff, sector, benchmark)
+        analytics["moneyflow"] = stored_moneyflow(
+            service.storage, symbol, end, expected if history_ready else (), cutoff,
+        )
         try:
             analytics["price_behavior"] = price_behavior(accepted_forward, bar, indicators,
-                                                          series=history.get("series"), as_of=cutoff)
+                                                          series=history.get("series"), as_of=cutoff,
+                                                          previous_daily=windows.get("previous_daily"))
         except ArithmeticError:
             analytics["price_behavior"] = module({}, reason="量价浮点运算超出有效范围")
         analytics["technical_facts"] = technical_facts(indicators, as_of=cutoff)
@@ -166,11 +184,31 @@ def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None
     quality = grade_research(modules)
     payload = {"security": security, "source": service.source, "start": start, "end": end,
                "as_of": cutoff, "market_phase": windows["market_phase"],
-               "target_daily": bar, "indicators": indicators, "modules": modules,
+               "target_daily": bar, "previous_daily": windows.get("previous_daily"),
+               "previous_daily_reason": windows.get("previous_daily_reason"),
+               "indicators": indicators, "modules": modules,
                "target_coverage": target, "history_coverage": history,
                "data_quality": quality, "sync_errors": sync_errors,
                "analysis_version": ANALYSIS_VERSION, "analysis_modules": analytics}
+    if persist and quality["grade"] != "D":
+        payload["price_levels"] = research_price_levels(
+            service.storage, payload, accepted_forward, indicators, parameters=level_parameters,
+        )
+        persist_results(service.storage, payload)
+    return payload
+
+
+def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
+                     sector=None, benchmark=None, workflow_id=None, historical_research=None,
+                     api_confirmation=False):
+    symbol = stock_code(symbol)
+    payload = build_research_inputs(
+        service, symbol, start, end, sync=sync, as_of=as_of,
+        sector=sector, benchmark=benchmark, api_confirmation=api_confirmation,
+    )
     if workflow_id is not None:
         payload.update(workflow_id=workflow_id, historical_research=historical_research)
-    return service.storage.freeze_evidence("stock_research", symbol, service.source, end,
-                                           quality["grade"], payload)
+    return service.storage.freeze_evidence(
+        "stock_research", symbol, service.source, payload["end"],
+        payload["data_quality"]["grade"], payload,
+    )

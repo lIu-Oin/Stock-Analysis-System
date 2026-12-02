@@ -71,6 +71,14 @@ def _save_manifest(path, content):
         os.fsync(stream.fileno())
 
 
+def publish_new_file(pending, destination):
+    # On Windows rename is atomic on the same volume and fails if the target exists.
+    if os.name == "nt":
+        os.rename(pending, destination)
+    else:
+        os.link(pending, destination)
+
+
 def backup_database(storage, destination=None):
     source = storage.path
     default = source.parent / "backups" / f"{source.stem}-{uuid4().hex[:12]}.duckdb"
@@ -91,7 +99,7 @@ def backup_database(storage, destination=None):
             _no_wal(source)
             if _digest(source) != digest:
                 raise DataError("备份期间源数据库发生变化")
-            os.link(pending, destination)
+            publish_new_file(pending, destination)
         finally:
             pending.unlink(missing_ok=True)
         record = {"status": "VERIFIED", "manifest_version": 1, "source_name": source.name,
@@ -125,7 +133,7 @@ def restore_drill(backup, destination=None):
         try:
             if _digest(pending) != record["sha256"] or _open_summary(pending) != record["summary"]:
                 raise DataError("恢复副本未通过摘要和关键查询核对")
-            os.link(pending, target)
+            publish_new_file(pending, target)
         finally:
             pending.unlink(missing_ok=True)
     return {"status": "VERIFIED", "path": str(target), "sha256": record["sha256"], "summary": record["summary"]}
@@ -211,7 +219,7 @@ def health_details(storage, con):
                 if report is None:
                     raise DataError("失去数据库报告引用")
                 verify_archive(item, report)
-            except (DataError, OSError, UnicodeError, KeyError):
+            except (DataError, OSError, UnicodeError, KeyError, TypeError):
                 result["issues"].append({"category": "ARCHIVE_CONFLICT", "report_version": item["report_version"]})
         result["archive_checked"] = len(completed)
     return result

@@ -395,8 +395,17 @@ def _pairs(values):
     return result
 
 
-def _read_json(path):
-    text = _read_text(path)
+def _read_json(path, *, stdin=None):
+    if path == "-" and stdin is not None:
+        packet_limit = 8_000_000
+        try:
+            text = stdin.read(packet_limit + 1).removeprefix("\ufeff")
+        except UnicodeError:
+            raise DataError("研判数据包须为 UTF-8") from None
+        if len(text.encode("utf-8")) > packet_limit:
+            raise DataError("研判数据包超过大小限制")
+    else:
+        text = _read_text(path)
     if text is None:
         return None
     try:

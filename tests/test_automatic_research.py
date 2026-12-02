@@ -30,9 +30,9 @@ class AutomaticResearchTests(unittest.TestCase):
         fixture.seed(manual_confirmation=False)
         base = ["--mode", "offline", "--db", str(fixture.storage.path)]
 
-        def invoke(*args, expected=0):
+        def invoke(*args, expected=0, stdin=""):
             output = io.StringIO()
-            with redirect_stdout(output):
+            with redirect_stdout(output), patch("sys.stdin", io.StringIO(stdin)):
                 self.assertEqual(main([*base, *args]), expected)
             return json.loads(output.getvalue())
 
@@ -40,7 +40,14 @@ class AutomaticResearchTests(unittest.TestCase):
                 patch("stock_analysis.cli.REPO", fixture.root.parent), \
                 patch.object(automatic_research, "generate_report") as model:
             self.assertEqual(invoke("resolve", "合成样本")["symbol"], fixture.symbol)
-            prepared = invoke("002938")
+            packet_run = invoke("002938")
+            self.assertEqual(packet_run["status"], "EVIDENCE_READY")
+            self.assertEqual(packet_run["packet"]["data_quality"]["grade"], "C")
+            self.assertEqual(packet_run["packet"]["report_data_cutoff"], f"{fixture.day} 15:00")
+            with fixture.storage.connect_read_only() as con:
+                for table in ("research_workflow_tasks", "research_evidence"):
+                    self.assertEqual(con.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+            prepared = invoke("analyze", "002938", "--legacy")
             self.assertEqual(prepared["status"], "EVIDENCE_READY")
             task_id = prepared["task_id"]
             evidence = invoke("workflow", "evidence", task_id)["payload"]
@@ -63,6 +70,25 @@ class AutomaticResearchTests(unittest.TestCase):
             markdown = markdown.replace(fixture.cutoff.isoformat(), packet["as_of"])
             markdown_path.write_text(markdown, encoding="utf-8")
             self.assertTrue(invoke("workflow", "validate-report", task_id, *arguments)["valid"])
+            packet_args = ("--packet", "-", "--markdown", str(markdown_path))
+            packet_json = json.dumps(packet_run, ensure_ascii=False)
+            self.assertFalse(invoke("report", *packet_args, expected=1, stdin=packet_json)["valid"])
+            packet_markdown = markdown.replace("100 股", "0.00 万").replace("1100 CNY", "0.00 亿")
+            for field, value in (("K线实体", "1 元"), ("上影线", "1 元"), ("下影线", "1 元"),
+                                 ("收盘区间位置", "0.67")):
+                packet_markdown = packet_markdown.replace(
+                    f"| {field} | N/A（隔离样本未提供） |", f"| {field} | {value} |",
+                )
+            markdown_path.write_text(packet_markdown, encoding="utf-8")
+            self.assertTrue(invoke("report", *packet_args, stdin=packet_json)["valid"])
+            markdown_path.write_text(packet_markdown.replace("0.00 亿", "0.22 亿"), encoding="utf-8")
+            self.assertFalse(invoke("report", *packet_args, expected=1, stdin=packet_json)["valid"])
+            markdown_path.write_text(packet_markdown, encoding="utf-8")
+            with patch("stock_analysis.cli.REPO", fixture.root.parent / "packet-output"):
+                report = invoke("report", *packet_args, "--archive", stdin=packet_json)
+                self.assertEqual(report["state"], "COMPLETE")
+                self.assertEqual(invoke("report", *packet_args, "--archive", stdin=packet_json)["path"], report["path"])
+            markdown_path.write_text(markdown, encoding="utf-8")
             with patch("stock_analysis.archive._atomic_write", side_effect=OSError):
                 pending = invoke("workflow", "archive", task_id, *arguments, expected=1)
             self.assertEqual(pending["state"], "ARCHIVE_PENDING")
