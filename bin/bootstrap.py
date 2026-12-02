@@ -2,8 +2,9 @@
 
 import hashlib
 import json
-import msvcrt
 import os
+from contextlib import contextmanager
+from ctypes import WinDLL, WinError, wintypes
 from pathlib import Path
 import stat
 import struct
@@ -33,6 +34,36 @@ SDK_CLIENT = SDK / "python/toolkit/fuyao/scripts/fuyao_client.py"
 
 def log(message):
     print(f"[Stock-Analysis-System] {message}", file=sys.stderr, flush=True)
+
+
+@contextmanager
+def setup_lock():
+    kernel = WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateMutexW
+    create.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+    create.restype = wintypes.HANDLE
+    wait = kernel.WaitForSingleObject
+    wait.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    wait.restype = wintypes.DWORD
+    kernel.ReleaseMutex.argtypes = (wintypes.HANDLE,)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    workspace = hashlib.sha256(os.path.normcase(str(ROOT)).encode("utf-8")).hexdigest()
+    handle = create(None, False, rf"Global\StockAnalysisSetup-{workspace}")
+    if not handle:
+        raise WinError()
+    try:
+        status = wait(handle, 120_000)
+        if status == 0x102:
+            raise RuntimeError("等待另一个环境初始化进程完成时超时。")
+        # An abandoned mutex is acquired by the current process on Windows.
+        if status not in (0, 0x80):
+            raise WinError()
+        try:
+            yield
+        finally:
+            kernel.ReleaseMutex(handle)
+    finally:
+        kernel.CloseHandle(handle)
 
 
 def supported(version, requirement):
@@ -187,36 +218,32 @@ def main():
             value == "--mode=offline" or (value == "--mode" and args[i + 1:i + 2] == ["offline"])
             for i, value in enumerate(args)
         )
-        if (not setup_only or offline_setup) and probe(requirement):
+        if not setup_only and probe(requirement):
             # An installed local CLI can run without downloading the optional SDK.
             local = subprocess.run([PYTHON, "-I", "-c", "import stock_analysis, duckdb, pandas"],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if local.returncode == 0:
-                command = [*args, "init"] if setup_only else args or ["--help"]
+                command = args or ["--help"]
                 return subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *command], cwd=ROOT)
         if not setup_only:
             raise RuntimeError("本地 Python 项目环境尚未安装，请先运行 bin/setup.bat")
-        if offline_setup:
-            raise RuntimeError("离线安装需要已有的本地 Python 项目环境")
-        # Windows releases the byte-range lock even if bootstrap is interrupted.
-        with (ROOT / ".venv-bootstrap.lock").open("a+b") as lock:
-            lock.seek(0)
-            for attempt in range(120):
-                try:
-                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError:
-                    time.sleep(1)
+        with setup_lock():
+            if offline_setup:
+                if not probe(requirement) or subprocess.run(
+                    [PYTHON, "-I", "-c", "import stock_analysis, duckdb, pandas"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                ).returncode != 0:
+                    raise RuntimeError("离线安装需要已有的本地 Python 项目环境")
             else:
-                raise RuntimeError("等待另一个环境初始化进程完成时超时。")
-            prepare(requirement)
-            if setup_only:
-                result = subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *args, "init"], cwd=ROOT)
-                if result == 0:
-                    log("环境和本地数据库初始化完成。")
-                return result
-        args = sys.argv[1:] or ["--help"]
-        return subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *args], cwd=ROOT)
+                prepare(requirement)
+            result = subprocess.call([PYTHON, "-I", "-m", "stock_analysis", *args, "init"], cwd=ROOT)
+            if result == 0:
+                try:
+                    (ROOT / ".venv-bootstrap.lock").unlink(missing_ok=True)
+                except OSError as error:
+                    log(f"旧安装锁文件无法清理：{error}")
+                log("环境和本地数据库初始化完成。")
+            return result
     except (OSError, ValueError, RuntimeError, BadZipFile, subprocess.CalledProcessError) as error:
         log(f"启动失败：{error}")
         return 1
