@@ -233,6 +233,18 @@ class StageOneTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertTrue(info["authentication"]["ok"])
 
+    def test_default_config_name_precedes_legacy_file(self):
+        from contextlib import chdir
+        from stock_analysis.config import Settings
+
+        with chdir(self.folder):
+            self.assertEqual(Settings.load(), Settings())
+            Path("stock-analysis.toml").write_text('mode = "offline"\n', encoding="utf-8")
+            self.assertEqual(Settings.load().mode, "offline")
+            Path("config.toml").write_text('mode = "refresh"\n', encoding="utf-8")
+            self.assertEqual(Settings.load().mode, "refresh")
+            self.assertEqual(Settings.load("stock-analysis.toml").mode, "offline")
+
     def test_quote_and_data_inspections_read_normalized_cache(self):
         from decimal import Decimal
 

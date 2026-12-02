@@ -102,6 +102,12 @@ def price_behavior(rows, target, indicators, *, series, as_of):
         target_raw_id=target.get("observation_raw_id") if target else None)
     add("average_volume_21", sum(prior_volume) / 21 if len(prior_volume) == 21 else None,
         "股", "前 21 根有效日 K 成交量算术平均，不含当日", window=22)
+    for window in (5, 10, 20):
+        mean = values.get(f"volume_ma{window}")
+        change = (rows[-1]["volume"] / mean - 1) * 100 if len(rows) >= window and mean and mean > 0 else None
+        add(f"volume_vs_ma{window}_pct", change, "%",
+            "同口径当日成交量 / 含当日的对应窗口算术均量 − 1", window=window,
+            reason="对应窗口样本不足或均量为零")
     turnover = rows[-2]["turnover"] if len(rows) >= 2 else None
     add("turnover_change", (rows[-1]["turnover"] / turnover - 1) * 100 if turnover and turnover > 0 else None,
         "%", "当日成交额 / 前一有效日成交额 − 1", window=2)

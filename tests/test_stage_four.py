@@ -78,6 +78,17 @@ class StageFourMetricTests(unittest.TestCase):
                                 series={"series_version": "frozen-forward"}, as_of=bars[-1]["updated_at"])
         self.assertEqual(result["facts"]["local_volume_ratio_21"]["value"], calculate(bars)[-1]["volume_ratio_21"])
         self.assertEqual(result["facts"]["local_volume_ratio_21"]["value"], 2)
+        for window in (5, 10, 20):
+            expected = (200 / ((100 * (window - 1) + 200) / window) - 1) * 100
+            comparison = result["facts"][f"volume_vs_ma{window}_pct"]
+            self.assertAlmostEqual(comparison["value"], expected)
+            self.assertEqual(comparison["sample_count"], window)
+            self.assertEqual(comparison["unit"], "%")
+        for bar in bars[-20:]:
+            bar["volume"] = 0
+        no_volume = price_behavior(bars, bars[-1], self.technical(bars), series=None, as_of=bars[-1]["updated_at"])
+        self.assertIsNone(no_volume["facts"]["volume_vs_ma20_pct"]["value"])
+        bars[-1]["volume"] = 200
         self.assertEqual(result["facts"]["return_250"]["value"], (269 / 19 - 1) * 100)
         self.assertEqual(result["facts"]["maximum_drawdown_60"]["value"], 0)
         self.assertEqual(result["facts"]["high_20"]["price_adjustment"], "forward")

@@ -22,4 +22,4 @@ sdk-source.zip
 .research-*
 *.duckdb.batch.lock
 *.duckdb.backup.json
-stock-analysis.toml
+

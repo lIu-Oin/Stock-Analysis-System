@@ -228,6 +228,16 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now):
                 for index, table in enumerate(chapter_tables) for row in table if index < 2
             ):
                 issues.append("缺少可信预案时，交易价位与区间须标记 N/A 并说明")
+        elif len(chapter_tables) > 1:
+            interval = next((row for row in chapter_tables[1] if row[0] == "明日参考运行区间"), ())
+            if len(interval) < 3 or any(not value or NA.fullmatch(value) for value in interval[1:3]):
+                issues.append("已有冻结预案，第10.2节须填写参考观察区间及依据")
+            for label in ("触发条件", "观察区间", "走弱触发条件"):
+                if not re.search(rf"(?mi)^- {label}：(?!N/A\b)\S[^\n]*", chapter):
+                    issues.append(f"已有冻结预案，第十章须填写{label}")
+            checklist = chapter.partition("### 10.6 明日重点观察清单")[2]
+            if not re.search(r"(?mi)^\d+[.] (?!N/A\b)\S[^\n]*", checklist):
+                issues.append("已有冻结预案，第10.6节须填写至少一项可执行观察")
     extra = manifest.get("bindings", [])
     if not isinstance(extra, list):
         issues.append("清单 bindings 必须是数组")

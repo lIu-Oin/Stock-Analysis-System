@@ -275,6 +275,8 @@ def generate_report(packet, now, *, feedback=None):
             "基本信息时间只显示北京时间日期，价格列只填数字，以元为单位。"
             "第4.2节成交量写万股，基准百分比以当日收盘相对该行价位计算。"
             "第5.1节只在表下注明比较口径，单元格填变化百分比。"
+            "第5.2节的5、10、20日均量行，引用 price_behavior.volume_vs_ma5_pct、"
+            "volume_vs_ma10_pct、volume_vs_ma20_pct 填写当日较均量变化。"
             "本任务无冻结预案，plan_version 填 null，第十章按无有效预案处理。"
             "提交前复核正文判断、复合数字、事实绑定与缺失项。"
             "manifest 的 schema_version 为 1。data_version、policy_version、calculation_version 从冻结包复制。"

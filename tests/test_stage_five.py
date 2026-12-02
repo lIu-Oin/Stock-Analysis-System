@@ -106,6 +106,14 @@ class StageFiveTests(unittest.TestCase):
                    "成交量": "100 股", "成交额": "1100 CNY", "P 当前收盘价": "11 CNY"}
         if plan:
             numbers.update({"S1 第一支撑位": "9 CNY", "R1 第一压力位": "12 CNY"})
+            text = re.sub(r"(?m)^\| 明日参考运行区间 \|.*$", "| 明日参考运行区间 | 9 至 12 元 | 基准日实际高低价 |", text)
+            for label, content in (("触发条件", "收盘站上基准日高点"), ("观察区间", "基准日高低价之间"),
+                                   ("走弱触发条件", "收盘跌破基准日低点")):
+                text = re.sub(rf"(?m)^- {label}：.*$", f"- {label}：{content}", text)
+            start, checklist = text.split("### 10.6 明日重点观察清单", 1)
+            text = start + "### 10.6 明日重点观察清单" + re.sub(
+                r"(?m)^1[.] .*", "1. 记录下一个有效收盘是否越过区间。", checklist, count=1,
+            )
         for label, number in numbers.items():
             text = re.sub(rf"(?m)^\| {re.escape(label)} \| [^|]*\|", f"| {label} | {number} |", text, count=1)
         return text, manifest
@@ -282,6 +290,14 @@ class StageFiveTests(unittest.TestCase):
         body, manifest = self.draft(task, frozen)
         self.assertTrue(workflow.validate(self.storage, task["task_id"], body, manifest, now=self.now,
                                          plan_version=frozen["data_version"])["valid"])
+        incomplete = body.replace("9 至 12 元 | 基准日实际高低价", "N/A（漏填） | 基准日实际高低价")
+        incomplete = incomplete.replace("- 触发条件：收盘站上基准日高点", "- 触发条件：N/A（漏填）")
+        incomplete = incomplete.replace("1. 记录下一个有效收盘是否越过区间。", "1. N/A（漏填）")
+        rejected = workflow.validate(self.storage, task["task_id"], incomplete, manifest, now=self.now,
+                                     plan_version=frozen["data_version"])
+        self.assertFalse(rejected["valid"])
+        for item in ("第10.2节", "填写触发条件", "第10.6节"):
+            self.assertTrue(any(item in issue for issue in rejected["issues"]), rejected["issues"])
         later = self.day + timedelta(days=1)
         with patch.object(self.service, "plan_price_comparability", return_value={"status": "COMPARABLE"}), patch.object(
             self.service, "verified_daily", return_value=[{"trade_date": later, "low": 9, "high": 11}]

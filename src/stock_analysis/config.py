@@ -64,10 +64,14 @@ class Settings:
 
     @classmethod
     def load(cls, path=None):
-        explicit = path is not None
-        path = Path(path or "stock-analysis.toml")
-        if not explicit and not path.exists():
-            return cls()
+        if path is None:
+            path = Path("config.toml")
+            if not path.exists():
+                path = Path("stock-analysis.toml")
+                if not path.exists():
+                    return cls()
+        else:
+            path = Path(path)
         try:
             with path.open("rb") as stream:
                 values = tomllib.load(stream)
