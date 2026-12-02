@@ -32,7 +32,7 @@ SDK_CLIENT = SDK / "python/toolkit/fuyao/scripts/fuyao_client.py"
 
 
 def log(message):
-    print(f"[股票分析] {message}", file=sys.stderr, flush=True)
+    print(f"[Stock-Analysis-System] {message}", file=sys.stderr, flush=True)
 
 
 def supported(version, requirement):
@@ -79,6 +79,18 @@ def read_stamp():
         return {}
 
 
+def retry_sdk_file_operation(operation, *args):
+    for attempt in range(30):
+        try:
+            return operation(*args)
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (5, 32, 33) or attempt == 29:
+                raise
+            if attempt == 0:
+                log("暂时无法访问同花顺 SDK 文件，等待后重试。")
+            time.sleep(1)
+
+
 def ensure_sdk():
     for part in (SDK_CLIENT, *(path for path in SDK_CLIENT.parents if path != ROOT and path.is_relative_to(ROOT))):
         if os.path.lexists(part) and part.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
@@ -108,12 +120,15 @@ def ensure_sdk():
             SDK_TOOLS["validate_members"](source, SDK_NAME, (
                 SDK_CLIENT.relative_to(SDK).as_posix(), "python/pyproject.toml",
             ))
-            source.extractall(folder)
+            log("正在解包同花顺 SDK。")
+            for member in source.infolist():
+                retry_sdk_file_operation(source.extract, member, folder)
         extracted = Path(folder) / SDK_NAME
         if not (extracted / SDK_CLIENT.relative_to(SDK)).is_file():
             raise RuntimeError(f"同花顺 SDK 压缩包缺少预期的客户端文件：{url}")
-        (extracted / ".archive-sha256").write_text(digest + "\n", encoding="ascii")
-        extracted.rename(SDK)
+        retry_sdk_file_operation((extracted / ".archive-sha256").write_bytes, (digest + "\n").encode("ascii"))
+        retry_sdk_file_operation(extracted.rename, SDK)
+        log("同花顺 SDK 解包完成。")
 
 
 def pip(*args):
@@ -150,7 +165,7 @@ def prepare(requirement):
     if stamp != expected:
         log("正在将项目和同花顺 SDK 的依赖同步到 .venv。")
         STAMP.unlink(missing_ok=True)
-        pip("install", "--constraint", CONSTRAINTS, "--editable", ROOT,
+        pip("install", "--no-compile", "--constraint", CONSTRAINTS, "--editable", ROOT,
             "--editable", SDK / "python")
         pip("check")
         pending = STAMP.with_suffix(".tmp")
