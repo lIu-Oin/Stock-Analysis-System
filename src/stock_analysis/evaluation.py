@@ -7,6 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from .models import MARKET_TZ, DataError, stock_code, validate_window
+from .report_evidence import report_section
 from .report_validation import LEVEL_RANGE, NUMBER, tables
 from .repository import daily_quality
 from .quant_results import query_results
@@ -92,7 +93,7 @@ def evaluate_history_report(service, symbol, references, end, cutoff):
         raw = (Path(root) / previous["path"]).read_bytes()
         if sha256(raw).hexdigest() != previous["sha256"]:
             return {"status": "UNKNOWN", "report": previous, "reason": "原始报告内容已变化"}
-        chapter = raw.decode("utf-8-sig").partition("### 10.1 支撑位及压力位")[2]
+        chapter = report_section(raw.decode("utf-8-sig"), "支撑位及压力位")
     except (OSError, UnicodeError):
         return {"status": "UNKNOWN", "report": previous, "reason": "原始报告无法读取"}
     prices = {}

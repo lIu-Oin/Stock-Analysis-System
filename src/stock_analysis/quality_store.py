@@ -9,11 +9,14 @@ from .collection import normalize_page
 from .migrations import schema_version
 from .models import MARKET_TZ, DataError, stock_code, validate_window
 from .quality import check_calendar_record, release_cutoff
+from .web_sources import unlisted_urls
 
 
 def _validate_evidence(reference, observed_at):
     if not isinstance(reference, str) or not reference.strip():
         raise DataError("必须提供可核验的证据引用")
+    if unlisted_urls(reference):
+        raise DataError("质量证据引用了白名单以外的网页")
     if not isinstance(observed_at, datetime) or observed_at.utcoffset() is None:
         raise DataError("证据观察时间必须包含时区")
 

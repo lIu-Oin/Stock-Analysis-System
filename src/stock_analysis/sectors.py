@@ -173,3 +173,65 @@ def stored_sector_metrics(storage, con, sector, benchmark, symbol, source, start
         )
     return module(facts, coverage=coverage, complete=bool(members) and not coverage["missing"],
                   reason="缺少当期成分、同窗口指数或部分成分可比样本")
+
+def report_sector_metrics(storage, con, symbol, source, end, as_of, boards):
+    """Build 1/5/20-session report fields from same-response index closes."""
+    from datetime import timedelta
+    from .analysis_metrics import fact, module, observation_refs
+    from .quality import release_cutoff
+    from .repository import calendar_quality, record_versions
+
+    calendar = calendar_quality(storage, con, source, end - timedelta(days=50), end, as_of=as_of)
+    dates = calendar["days"]
+    usable_calendar = calendar["status"] == "COMPLETE" and dates and dates[-1] == end
+    facts, coverage = {}, {}
+    for label, code in boards.items():
+        if not code:
+            continue
+        rows = record_versions(storage, con, "index-daily", code, source, mode="all_versions", as_of=as_of)
+        pages = {}
+        for row in rows:
+            if row["data_date"] not in dates:
+                continue
+            for observed in row["observations"]:
+                if observed["fetched_at"] >= release_cutoff(end):
+                    pages.setdefault(observed["raw_id"], {})[row["data_date"]] = row
+        members = record_versions(storage, con, "sector-members", code, source, mode="as_of", as_of=as_of)
+        member_rows = [row for row in members
+                       if row["data_date"] == end and row["fields"].get("thscode") == symbol]
+        membership_required = label != "benchmark"
+        coverage[label] = {"code": code, "member_confirmed": bool(member_rows)}
+        reason = ("缺少完整交易日历" if not usable_calendar else
+                  "未取得基准日成分中的目标证券证据" if membership_required and not member_rows else
+                  "缺同一次响应的完整指数日K及盘后观测")
+        if not usable_calendar or (membership_required and not member_rows):
+            pages = {}
+        for count in (1, 5, 20):
+            window = dates[-count-1:]
+            candidates = [page for page in pages.values()
+                          if len(window) == count + 1 and all(day in page for day in window)]
+            chosen = max(candidates,
+                         key=lambda page: (page[end]["last_confirmed_at"], str(page[end]["content_hash"])),
+                         default=None)
+            refs = [observation_refs(chosen[day]) for day in (window[0], end)] if chosen else []
+            try:
+                result = (_return_pct(float(chosen[window[0]]["fields"]["close_price"]),
+                                      float(chosen[end]["fields"]["close_price"])) if chosen else None)
+            except (KeyError, ValueError, TypeError, DataError, OverflowError):
+                result = None
+            facts[f"{label}_return_{count}d"] = fact(
+                result, "%", "同一板块日K响应的首尾收盘价比较", inputs=refs, code=code,
+                end=end, start=window[0] if window else None, reason=reason,
+            )
+            if count == 1:
+                latest = chosen[end]["fields"].get("turnover") if chosen else None
+                previous = chosen[window[0]]["fields"].get("turnover") if chosen else None
+                change = _return_pct(float(previous), float(latest)) if latest is not None and previous else None
+                facts[f"{label}_turnover"] = fact(
+                    latest, "CNY", "板块基准日成交额原值", inputs=refs, code=code, end=end, reason=reason)
+                facts[f"{label}_turnover_change"] = fact(
+                    change, "%", "基准日与上日板块成交额比较", inputs=refs, code=code, end=end,
+                    reason="缺同口径上日成交额或上日成交额为零" if latest is not None else reason)
+    return module(facts, coverage=coverage,
+                  complete=bool(facts) and all(item["value"] is not None for item in facts.values()),
+                  reason="部分板块日K或基准日成分未通过核验")

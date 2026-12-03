@@ -23,6 +23,7 @@ from .batch import collect_watchlist, plan_batch
 from .operational_log import configure as configure_operation_log
 from .operations import backup_database, health_details, restore_drill, space_status
 from .packet_report import process_report
+from .raw_report import verify_report_raw
 from .web_moneyflow import verify_moneyflow
 from .repository import inspect_data
 from .providers.hithink import HiThinkProvider, SDK_COMMIT, SDK_ROOT
@@ -71,9 +72,12 @@ def _parser():
     report.add_argument("--markdown", required=True)
     report.add_argument("--archive", action="store_true", help="校验通过后归入私有目录")
     report.add_argument("--revision", help="同日修订原因")
-    flow = commands.add_parser("verify-moneyflow", help="核对官网盘后资金流证据，核验通过后可入库")
+    flow = commands.add_parser("verify-moneyflow", help="核对白名单网页的盘后资金流原值，核验通过后可入库")
     flow.add_argument("--evidence", required=True, help="证据 JSON 文件或 -（标准输入）")
     flow.add_argument("--commit", action="store_true", help="将核验通过的记录写入 DuckDB")
+    raw = commands.add_parser("verify-report-raw", help="核验外部研判原值和来源，可写入证据库")
+    raw.add_argument("--evidence", required=True, help="证据 JSON 文件或 -（标准输入）")
+    raw.add_argument("--commit", action="store_true", help="写入通过核验的逐字段观测")
     commands.add_parser("resolve", help="唯一识别 A 股证券").add_argument("query")
     migration = commands.add_parser("migrate-db", help="显式升级已有 DuckDB")
     migration.add_argument("--allow-existing", action="store_true", help="授权升级当前解析出的已有库")
@@ -278,6 +282,12 @@ def main(argv=None):
                 sys.stdin.reconfigure(encoding="utf-8")
             result = verify_moneyflow(storage, _read_json(args.evidence, stdin=sys.stdin), now=service.clock(),
                                       commit=args.commit)
+            exit_code = int(result["status"] not in ("VERIFIED", "PARTIAL"))
+        elif args.command == "verify-report-raw":
+            if args.evidence == "-" and hasattr(sys.stdin, "reconfigure"):
+                sys.stdin.reconfigure(encoding="utf-8")
+            result = verify_report_raw(storage, _read_json(args.evidence, stdin=sys.stdin),
+                                       now=service.clock(), source=service.source, commit=args.commit)
             exit_code = int(result["status"] != "VERIFIED")
         elif args.command == "resolve":
             result = {"status": "IDENTIFIED", "symbol": resolve(service, args.query)}

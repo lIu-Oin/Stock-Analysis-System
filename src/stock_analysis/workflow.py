@@ -119,7 +119,7 @@ def _frozen_for_task(storage, task_id, symbol, source, kind="stock_research"):
 
 
 def start(service, symbol, first, end, as_of, *, history_root, revision=None, task_type="post_close",
-          sector=None, benchmark=None, collection_context=None, extra_history_root=None, report_failure=False,
+          sector=None, benchmark=None, concept=None, collection_context=None, extra_history_root=None, report_failure=False,
           api_confirmation=False):
     if task_type != "post_close":
         raise DataError("该类型缺正式模板，请依适用规范作为专项分析交付")
@@ -135,6 +135,8 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
                   "revision_reason": revision, "normative_refs": protocol_refs()}
     if sector and benchmark:
         definition.update(sector=sector, benchmark=benchmark)
+    if concept:
+        definition["concept"] = concept
     if collection_context is not None:
         definition["collection"] = collection_context
     if extra_history_root is not None:
@@ -179,7 +181,7 @@ def _prepare_task(service, definition, *, report_failure):
                     history["additional"] = {**extra, "root": definition["extra_history_root"]}
                 _transition(storage, task_id, "SYNC_IF_NEEDED", details={"decision": "USE_POINT_IN_TIME_LOCAL"})
                 _transition(storage, task_id, "VALIDATE")
-                scope = {key: definition[key] for key in ("sector", "benchmark") if key in definition}
+                scope = {key: definition[key] for key in ("sector", "benchmark", "concept") if key in definition}
                 if definition.get("api_confirmation") == "API_HISTORICAL_DAILY_V1":
                     scope["api_confirmation"] = True
                 frozen = prepare_research(service, symbol, first, end, as_of=as_of, workflow_id=task_id,
@@ -309,6 +311,7 @@ def submit(storage, task_id, *, archive_root, visibility, now, markdown=None, ma
             report = storage.freeze_evidence("stock_report", inputs["symbol"], inputs["source"],
                                              inputs["data_date"], inputs["quality_status"], {
                 "input_version": inputs["data_version"], "plan_version": plan_version, "template_version": "3.0",
+                "grade_scheme": inputs["payload"].get("data_quality", {}).get("grade_scheme"),
                 "calculation_version": inputs["payload"]["indicators"]["calculation_version"],
                 "markdown": markdown, "manifest": manifest, "validation": validation,
                 "revision_reason": task["definition"]["revision_reason"],

@@ -1,36 +1,31 @@
-"""Verify independently observed end-of-day money flow before database storage."""
+"""Verify approved web observations of end-of-day money flow."""
 
 import json
 import re
 from datetime import datetime
 from decimal import Decimal
-from urllib.parse import urlsplit
 
 from .analysis_metrics import fact, module
 from .evidence import encode_evidence
 from .models import DataError, MARKET_TZ, iso_date, stock_code
 from .quality import release_cutoff
+from .web_sources import MARKET_SOURCES, unlisted_urls, website_publisher
 
 BANDS = ("super_large", "large", "medium", "small")
-PRIMARY = ("eastmoney", "10jqka")
-HOSTS = {
-    "eastmoney": ("eastmoney.com",),
-    "10jqka": ("10jqka.com.cn",),
-    "sina": ("finance.sina.com.cn",),
-    "tencent": ("finance.qq.com", "gu.qq.com"),
-    "tushare": ("tushare.pro",),
-}
 UNITS = {"元": 1, "万元": 10000, "亿元": 100000000}
 METRIC = "moneyflow.web_verified"
+
+
+def _allowed_observation(row):
+    publisher = row.get("publisher")
+    return (isinstance(publisher, str) and publisher in MARKET_SOURCES
+            and website_publisher(row.get("url")) == publisher)
 
 
 def _observation(row, symbol, day, now):
     try:
         publisher = row["publisher"]
-        url = urlsplit(row["url"])
-        host = url.hostname or ""
-        if (url.scheme != "https" or url.username or url.password
-                or not any(host == domain or host.endswith("." + domain) for domain in HOSTS[publisher])
+        if (not _allowed_observation(row)
                 or stock_code(row["symbol"]) != symbol or iso_date(row["trade_date"]) != day
                 or row["session"] != "closed"):
             return None
@@ -39,20 +34,43 @@ def _observation(row, symbol, day, now):
             return None
         basis = row["methodology"].strip()
         upstream = row["upstream"].strip().lower()
-        if not basis or not upstream or not row["methodology_evidence"].strip():
+        methodology_evidence = row["methodology_evidence"].strip()
+        session_evidence = row.get("session_evidence", "").strip()
+        data_at = datetime.fromisoformat(row["data_at"]) if row.get("data_at") else None
+        if not basis or not upstream or not methodology_evidence or not (data_at or session_evidence):
+            return None
+        if unlisted_urls(methodology_evidence) or unlisted_urls(session_evidence):
+            return None
+        if data_at is not None and (data_at.utcoffset() is None or data_at.astimezone(MARKET_TZ).date() != day
+                                    or not release_cutoff(day) <= data_at <= observed):
             return None
         multiplier = UNITS[row["unit"]]
+        original = row["net"]
+        if not isinstance(original, dict) or not original or original.keys() - set(BANDS):
+            return None
         amounts = {}
-        for band in BANDS:
-            value = str(row["net"][band])
+        for band, raw in original.items():
+            value = str(raw)
             if not re.fullmatch(r"[+-]?[0-9]{1,16}(?:\.[0-9]{1,8})?", value):
                 return None
             amounts[band] = format((Decimal(value) * multiplier).normalize(), "f")
         return {"publisher": publisher, "url": row["url"], "observed_at": observed.isoformat(),
-                "methodology": basis, "methodology_evidence": row["methodology_evidence"], "upstream": upstream,
-                "original_unit": row["unit"], "original_net": row["net"], "net_yuan": amounts}
+                "methodology": basis, "methodology_evidence": methodology_evidence, "upstream": upstream,
+                "data_at": data_at.isoformat() if data_at else None, "session_evidence": session_evidence,
+                "original_unit": row["unit"], "original_net": original, "net_yuan": amounts}
     except (KeyError, TypeError, ValueError, AttributeError, DataError):
         return None
+
+
+def _band_values(observations):
+    values, conflicts = {}, []
+    for band in BANDS:
+        amounts = {Decimal(row["net_yuan"][band]) for row in observations if band in row["net_yuan"]}
+        if len(amounts) == 1:
+            values[band] = format(next(iter(amounts)), "f")
+        elif amounts:
+            conflicts.append(band)
+    return values, conflicts
 
 
 def verify_moneyflow(storage, payload, *, now, commit=False):
@@ -61,36 +79,31 @@ def verify_moneyflow(storage, payload, *, now, commit=False):
         symbol = stock_code(payload["symbol"])
         day = iso_date(payload["trade_date"])
         observations = payload["observations"]
-        checked = payload["checked_publishers"]
-        if not isinstance(observations, list) or not isinstance(checked, list):
+        checked = payload.get("checked_publishers")
+        if not isinstance(observations, list) or (checked is not None and not isinstance(checked, list)):
             raise TypeError
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
-        raise DataError("资金流证据须包含证券、交易日、已查询来源及观测列表") from exc
-    rows = [_observation(row, symbol, day, now) for row in observations]
-    rows = [row for row in rows if row is not None and row["publisher"] in checked]
+        raise DataError("资金流证据须包含证券、交易日和观测列表") from exc
     pending = {"status": "UNVERIFIED", "written": False, "symbol": symbol, "trade_date": day}
-    if not all(source in checked for source in PRIMARY):
-        return {**pending, "reason": "须先查询同花顺和东方财富官网"}
-    primary = [row for row in rows if row["publisher"] in PRIMARY]
-    if len({row["publisher"] for row in primary}) == 2 and len({row["upstream"] for row in primary}) >= 2 and len({
-        (row["methodology"], tuple(row["net_yuan"].values())) for row in primary
-    }) == 1:
-        accepted = primary
-    else:
-        groups = {}
-        for row in rows:
-            groups.setdefault(row["methodology"], []).append(row)
-        comparable = [group for group in groups.values()
-                      if len({row["publisher"] for row in group}) >= 2
-                      and len({row["upstream"] for row in group}) >= 2
-                      and len({tuple(row["net_yuan"].values()) for row in group}) == 1]
-        if len(comparable) != 1:
-            return {**pending, "reason": "没有唯一、金额一致的双源同口径记录"}
-        accepted = comparable[0]
-
+    if checked is not None and any(not isinstance(source, str) or source not in MARKET_SOURCES for source in checked):
+        return {**pending, "reason": "已查询发布方含当前白名单之外的来源"}
+    accepted, rejected = [], []
+    for index, observation in enumerate(observations, 1):
+        row = _observation(observation, symbol, day, now)
+        if row and (checked is None or row["publisher"] in checked):
+            accepted.append(row)
+        else:
+            rejected.append(index)
+    if not accepted:
+        return {**pending, "reason": "没有符合白名单、盘后时点、口径和数值要求的观测", "rejected": rejected}
+    if len({row["methodology"] for row in accepted}) != 1:
+        return {**pending, "reason": "资金流口径不同，须分开提交", "rejected": rejected}
     accepted.sort(key=lambda row: (row["publisher"], row["observed_at"], row["url"]))
-    result = {"net_yuan": accepted[0]["net_yuan"], "methodology": accepted[0]["methodology"],
-              "observations": accepted}
+    values, conflicts = _band_values(accepted)
+    if not values:
+        return {**pending, "reason": "同口径资金流原值冲突", "conflicts": conflicts, "rejected": rejected}
+    result = {"net_yuan": values, "methodology": accepted[0]["methodology"],
+              "observations": accepted, "conflicts": conflicts}
     if commit:
         digest, serialized = encode_evidence(result)
         with storage.connect() as con, storage.transaction(con):
@@ -110,7 +123,9 @@ def verify_moneyflow(storage, payload, *, now, commit=False):
                   AND period = 'daily' AND input_hash = ?
             """, (symbol, day, METRIC, digest)).fetchone()
             result = json.loads(stored[0])
-    return {"status": "VERIFIED", "written": commit, "symbol": symbol, "trade_date": day, **result}
+    status = "PARTIAL" if conflicts or rejected else "VERIFIED"
+    return {"status": status, "written": commit, "symbol": symbol, "trade_date": day,
+            **result, "rejected": rejected}
 
 
 def stored_moneyflow(storage, symbol, end, expected_dates, cutoff):
@@ -122,9 +137,31 @@ def stored_moneyflow(storage, symbol, end, expected_dates, cutoff):
             SELECT trade_date, result FROM quant_results
             WHERE symbol = ? AND source = 'web' AND metric = ? AND period = 'daily'
               AND trade_date BETWEEN ? AND ? AND calculated_at <= ?
-            QUALIFY row_number() OVER (PARTITION BY trade_date ORDER BY calculated_at DESC, input_hash) = 1
+            ORDER BY trade_date, calculated_at DESC, input_hash
         """, (symbol, METRIC, dates[0], end, cutoff)).fetchall()
-    daily = {day: json.loads(result) for day, result in rows}
+    by_day = {}
+    for day, result in rows:
+        item = json.loads(result)
+        observations = [row for row in item["observations"] if _allowed_observation(row)]
+        if not observations:
+            continue
+        basis, active = by_day.setdefault(day, (item["methodology"], {}))
+        if basis != item["methodology"]:
+            continue
+        for row in observations:
+            for band, amount in row["net_yuan"].items():
+                key = row["publisher"], row["upstream"], band
+                previous = active.get(key)
+                if previous is None or datetime.fromisoformat(row["observed_at"]) > datetime.fromisoformat(previous["observed_at"]):
+                    active[key] = {**row, "net_yuan": {band: amount}}
+    daily, conflicts = {}, {}
+    for day, (basis, active) in by_day.items():
+        observations = list(active.values())
+        values, bad_bands = _band_values(observations)
+        if bad_bands:
+            conflicts[day.isoformat()] = bad_bands
+        if values:
+            daily[day] = {"methodology": basis, "net_yuan": values, "observations": observations}
     facts = {}
     target = daily.get(end)
     for count in (1, 3, 5, 10, 20):
@@ -134,16 +171,28 @@ def stored_moneyflow(storage, symbol, end, expected_dates, cutoff):
             item["methodology"] != target["methodology"] for item in values
         ):
             continue
-        publishers = set.intersection(*[
-            {(row["publisher"], row["upstream"]) for row in item["observations"]} for item in values
-        ])
-        if not publishers:
-            continue
         for band in BANDS:
+            if any(band not in item["net_yuan"] for item in values):
+                continue
+            sources = set.intersection(*[
+                {(row["publisher"], row["upstream"]) for row in item["observations"] if band in row["net_yuan"]}
+                for item in values
+            ])
+            if not sources:
+                continue
             total = sum(Decimal(item["net_yuan"][band]) for item in values)
             facts[f"net_{count}d_{band}"] = fact(
                 format(total, "f"), "元", target["methodology"],
-                inputs=[item["observations"] for item in values],
-                start=window[0], end=end, window=count, publishers=sorted({name for name, _ in publishers}),
+                inputs=[[row for row in item["observations"]
+                         if (row["publisher"], row["upstream"]) in sources and band in row["net_yuan"]]
+                        for item in values],
+                start=window[0], end=end, window=count, publishers=sorted({name for name, _ in sources}),
             )
-    return module(facts, complete=len(facts) == 20, reason="未取得完整的双源同口径资金流窗口")
+    missing_days = [day.isoformat() for day in dates if day not in daily]
+    coverage = {"session_verified": target is not None, "verified_dates": [day.isoformat() for day in sorted(daily)],
+                "missing_dates": missing_days, "expected_sessions": len(dates),
+                "conflicting_bands": conflicts, "target_verified_bands": list(target["net_yuan"]) if target else []}
+    reason = ("基准日缺可核验的资金流原值或已有原值冲突" if not target else
+              "已有可用原值，部分档位缺失、冲突或历史窗口缺统一来源与口径")
+    return module(facts, complete=len(facts) == 20, reason=reason, coverage=coverage,
+                  conflicts=[f"{day}:{band}" for day, bands in conflicts.items() for band in bands])

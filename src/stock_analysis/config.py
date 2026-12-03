@@ -45,6 +45,7 @@ class WatchedSecurity:
     symbol: str
     sector: str | None = None
     benchmark: str | None = None
+    concept: str | None = None
 
 
 def _watchlist(raw):
@@ -54,19 +55,20 @@ def _watchlist(raw):
     for item in raw:
         if isinstance(item, str):
             item = {"symbol": item}
-        if (not isinstance(item, dict) or set(item) - {"symbol", "sector", "benchmark"}
+        if (not isinstance(item, dict) or set(item) - {"symbol", "sector", "benchmark", "concept"}
                 or not isinstance(item.get("symbol"), str)):
             raise DataError("关注项须为证券代码或带 symbol 的配置项")
         symbol = stock_code(item["symbol"])
-        sector, benchmark = item.get("sector"), item.get("benchmark")
+        sector, benchmark, concept = (item.get(key) for key in ("sector", "benchmark", "concept"))
         if bool(sector) != bool(benchmark) or any(
-            value is not None and not isinstance(value, str) for value in (sector, benchmark)
+            value is not None and not isinstance(value, str) for value in (sector, benchmark, concept)
         ):
             raise DataError("关注项的板块和基准须一并指定")
         value = WatchedSecurity(symbol, _index_code(sector) if sector else None,
-                               _index_code(benchmark) if benchmark else None)
+                               _index_code(benchmark) if benchmark else None,
+                               _index_code(concept) if concept else None)
         if symbol in items and items[symbol] != value:
-            raise DataError("同一证券的板块或基准配置冲突")
+            raise DataError("同一证券的板块、概念或基准配置冲突")
         items[symbol] = value
     return tuple(items.values())
 

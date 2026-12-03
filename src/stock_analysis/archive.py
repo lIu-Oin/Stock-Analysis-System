@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from .models import MARKET_TZ, DataError, stock_code
 from .operations import publish_new_file
+from .quality import FORMAL_GRADES, effective_report_grade
 from .report_validation import metadata
 from .report_evidence import report_data_cutoff
 from .storage import MarketStorage
@@ -287,7 +288,9 @@ def verify_archive(item, report):
 
 def archive_report(storage, task, report, root, visibility, *, progress=None):
     root = Path(archive_scope(root, visibility)["root"])
-    if (report.get("kind") != "stock_report" or report["quality_status"] not in ("A", "B", "C")
+    if (report.get("kind") != "stock_report" or effective_report_grade(
+            report["quality_status"], report["payload"].get("grade_scheme"),
+    ) not in FORMAL_GRADES
             or report["payload"].get("workflow_id") != task["task_id"]
             or not report["payload"].get("validation", {}).get("valid")):
         raise DataError("归档要求当前任务的已验证正式报告证据")

@@ -29,7 +29,7 @@ VERSION = "1.3.3"
 
 
 def scenario_facts(levels, close):
-    """Build the report's deterministic section 10.2 fields."""
+    """Build the report's deterministic scenario fields."""
     def edge(label, index):
         level = levels.get(label)
         return level["range"][index] if level else None

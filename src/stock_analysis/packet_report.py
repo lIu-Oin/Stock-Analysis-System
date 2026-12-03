@@ -6,6 +6,8 @@ from datetime import date
 from .archive import archive_packet_report
 from .evidence import encode_evidence
 from .models import DataError, stock_code
+from .quality import FORMAL_GRADES, TRADE_PLAN_GRADES, effective_report_grade
+from .report_evidence import report_section
 from .report_validation import validate_report
 
 
@@ -18,7 +20,9 @@ def process_report(packet, markdown, *, now, archive_root=None, revision=None):
         symbol = stock_code(packet["symbol"])
         day = date.fromisoformat(payload["end"])
         grade = payload["data_quality"]["grade"]
-        if grade in ("A", "B", "C") and payload["security"]["symbol"] != symbol:
+        scheme = payload["data_quality"].get("grade_scheme")
+        effective_grade = effective_report_grade(grade, scheme)
+        if effective_grade in FORMAL_GRADES and payload["security"]["symbol"] != symbol:
             raise DataError("研判数据包的证券身份不一致")
         source = payload["source"]
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -34,8 +38,8 @@ def process_report(packet, markdown, *, now, archive_root=None, revision=None):
         return validation
 
     summary = {}
-    for name, chapter in (("conclusion", "第一章"), ("risk", "第八章"), ("observation", "第九章")):
-        section = markdown.partition(f"## {chapter}：")[2].partition("\n## ")[0]
+    for name, title in (("conclusion", "核心结论摘要"), ("risk", "消息面及风险结论"), ("observation", "历史追踪及验证")):
+        section = report_section(markdown, title)
         lines = (line.strip() for line in section.splitlines()[1:])
         summary[name] = next((line[:200] for line in lines
                               if line and not re.match(r"^(?:#|\||---|>)", line)), "见正文")
@@ -54,5 +58,5 @@ def process_report(packet, markdown, *, now, archive_root=None, revision=None):
         "payload": {"markdown": markdown, "manifest": {"tracking": summary}, "revision_reason": revision,
                     "core_close": payload["target_daily"]["close"],
                     "plan_levels": ({key: value for key, value in payload.get("price_levels", {}).get("levels", {}).items()
-                                     if value} if grade != "C" else {})},
+                                     if value} if effective_grade in TRADE_PLAN_GRADES else {})},
     }, archive_root)

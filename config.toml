@@ -6,7 +6,7 @@ database = "data/market.duckdb"  # DuckDB 路径，相对于项目根目录
 mode = "auto"  # auto 按需补采，offline 离线，refresh 重新采集
 
 # 关注列表与日志
-watchlist = []  # 最多 30 只，例如 ["002938.SZ", "600519.SH"]
+watchlist = [{ symbol = "002938.SZ", sector = "884092.TI", benchmark = "881270.TI", concept = "885959.TI" }]  # 最多 30 只，例如 ["002938.SZ", "600519.SH"]
 evaluation_windows = [1, 5, 10, 20]  # 旧预案评价窗口，每项 1–250 个交易日
 log_level = "INFO"  # DEBUG / INFO / WARNING / ERROR
 # log_file = "data/operations.log"  # 取消注释后写日志文件

@@ -5,8 +5,10 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from .models import MARKET_TZ, DataError
-from .report_evidence import HEADINGS, TEMPLATE, _table_headers, report_data_cutoff
+from .report_evidence import HEADINGS, TEMPLATE, _table_headers, report_data_cutoff, report_section
 from .price_levels import scenario_facts
+from .quality import FORMAL_GRADES, TRADE_PLAN_GRADES, effective_report_grade
+from .web_sources import unlisted_urls
 
 CORE_CELLS = {
     "开盘价": ("open", "CNY"), "最高价": ("high", "CNY"), "最低价": ("low", "CNY"),
@@ -127,7 +129,9 @@ def _check_number(cell, fact):
 def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=False):
     issues = []
     payload = inputs["payload"]
-    if inputs["quality_status"] not in ("A", "B", "C"):
+    scheme = payload.get("data_quality", {}).get("grade_scheme")
+    grade = effective_report_grade(inputs["quality_status"], scheme)
+    if grade not in FORMAL_GRADES:
         return {"valid": False, "issues": ["核心数据评级不足，停止正式校验与归档"], "manual_review": []}
     if not isinstance(manifest, dict):
         return {"valid": False, "issues": ["报告清单必须是 JSON 对象"], "manual_review": []}
@@ -135,6 +139,14 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
         return {"valid": False, "issues": ["报告正文必须为有界 UTF-8 Markdown"], "manual_review": []}
     markdown = markdown.replace("\r\n", "\n")
     template = TEMPLATE.read_text(encoding="utf-8")
+    template_notes = {
+        line.lstrip("> ").strip()
+        for block in re.findall(r"<!-- template-only\s*\n(.*?)-->", template, re.S)
+        for line in block.splitlines()
+        if len(line.lstrip("> ").strip()) > 20
+    }
+    if any(line.lstrip("> ").strip() in template_notes for line in markdown.splitlines()):
+        issues.append("正式报告含有应省略的模板填写约束")
     supported = {"schema_version", "data_version", "policy_version", "calculation_version",
                  "plan_version", "review", "bindings", "tracking", "public_data_reviewed"}
     if set(manifest) - supported:
@@ -155,6 +167,8 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
     if (ACTIVE.search(markdown) or "<!--" in markdown or re.search(r"(?m)^\s*(?:```|~~~)", markdown)
             or re.search(r"\[[填写日期项\s]*\]|\[(填写|YYYY-MM-DD)[^\]\n]*\]", markdown)):
         issues.append("正文包含未填字段或主动嵌入内容")
+    if unlisted_urls(markdown):
+        issues.append("报告包含白名单以外的网页链接")
     if re.search(r"(?mi)^\s*N/A\s*$", markdown):
         issues.append("正文 N/A 缺少具体原因")
     actual = list(tables(markdown))
@@ -180,15 +194,13 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
     for name, value in required.items():
         if not value or meta.get(name) != value:
             issues.append(f"报告基本信息与冻结数据不相符：{name}")
-    for name in ("行情状态", "报告生成时间", "分析周期", "价格显示与比较"):
+    for name in ("行情状态", "报告生成时间", "分析周期"):
         if not meta.get(name) or meta[name].upper().startswith("N/A"):
             issues.append(f"报告基本信息缺少 {name}")
     if payload.get("market_phase") != "CLOSED_CONFIRMED" or meta.get("行情状态") not in (
         "正式收盘", "最近已确认收盘的有效交易日"
     ):
         issues.append("报告行情状态须为已冻结的正式收盘")
-    if meta.get("价格显示与比较") != PRICE_EXPLANATION:
-        issues.append("报告基本信息须说明实际成交价和历史价格比较的区别")
     cutoff = _time(payload.get("as_of"))
     if {"行情基准日", "行情时间戳"} & meta.keys():
         issues.append("报告基本信息包含已移除的行情基准日或行情时间戳")
@@ -209,8 +221,8 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                 any(not isinstance(item, str) or not item.strip() or len(item) > 500 for item in items)
                 for items in reviews.values())):
         issues.append("清单须分列事实、计算结果、假设和判断")
-    if plan and (inputs["quality_status"] == "C" or plan["payload"]["adjustment"] != "none"):
-        issues.append("C 级或非实际价格口径的预案不可用于正式交易章节")
+    if plan and (grade not in TRADE_PLAN_GRADES or plan["payload"]["adjustment"] != "none"):
+        issues.append("仅 SSS 或 A 级（旧制 A 或 B 级）的实际价格口径预案可用于正式交易章节")
     facts = source_facts(inputs, plan)
     if packet_mode:
         levels = payload.get("price_levels", {}).get("levels", {})
@@ -218,7 +230,7 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
             for field, unit in (("price", "CNY"), ("distance_pct", "%")):
                 bounds = (level["range"] if field == "price" else level.get("distance_range_pct")) if level else None
                 facts[f"levels.{label}.{field}"] = {
-                    "value": level[field] if level and inputs["quality_status"] != "C" else None,
+                    "value": level[field] if level and grade in TRADE_PLAN_GRADES else None,
                     "unit": unit, "adjustment": "none",
                     "range": bounds,
                     "require_range": bool(bounds and f"{bounds[0]:.2f}" != f"{bounds[1]:.2f}"),
@@ -247,30 +259,58 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
         for table, rows in enumerate(actual):
             header = report_headers[table] if table < len(report_headers) else ()
             intraday = header[:2] == ("指标", "当日数据")
-            period_performance = header[:2] == ("周期", "价格表现")
-            volume_table = header[:3] == ("指标", "数值", "当日成交量较比较基准")
+            comparison_table = header[:2] == ("比较基准", "价格表现")
             recent_performance = header[:2] == ("统计周期", "区间涨跌幅")
             for index, row in enumerate(rows):
                 if not row:
                     continue
                 label = row[0].replace("*", "")
                 checks = {}
+                if header[:3] == ("观察指标", "行业板块", "相关概念板块"):
+                    board_window = {"当日涨跌幅": 1, "近5日涨跌幅": 5, "近20日涨跌幅": 20}.get(label)
+                    if board_window:
+                        for column, board in ((1, "industry"), (2, "concept")):
+                            ref = f"sector_report.{board}_return_{board_window}d"
+                            if facts.get(ref, {}).get("value") is not None:
+                                bindings[(table, index, column)] = (ref, "none")
                 if intraday and label in {"涨跌幅", "振幅"}:
                     metric = "return" if label == "涨跌幅" else "amplitude"
                     checks = {1: f"session_{metric}_current", 2: f"session_{metric}_previous"}
+                if intraday and label in {"换手率", "总市值", "流通市值"}:
+                    field = {"换手率": "turnover_rate", "总市值": "market_cap",
+                             "流通市值": "float_market_cap"}[label]
+                    for column, when in ((1, "current"), (2, "previous")):
+                        ref = f"report_raw.{when}.{field}"
+                        if facts.get(ref, {}).get("value") is not None:
+                            bindings[(table, index, column)] = (ref, "none")
                 if intraday and label == "量比":
-                    checks = {1: "local_volume_ratio_21", 2: "previous_local_volume_ratio_21",
-                              3: "local_volume_ratio_day_change"}
-                if period_performance:
-                    period = {"当日": 1, "近3日": 3, "近5日": 5, "近10日": 10, "近20日": 20}.get(label)
+                    checks = {1: "local_volume_ratio_21", 2: "previous_local_volume_ratio_21"}
+                if comparison_table:
+                    period = {"上一交易日": 1, "近5个交易日均值": 5,
+                              "近10个交易日均值": 10, "近20个交易日均值": 20}.get(label)
                     if period:
-                        checks = {1: f"return_{period}", 2: f"volume_window_change_{period}",
-                                  3: f"turnover_window_change_{period}"}
-                average = re.fullmatch(r"(5|10|20)日均量", label) if volume_table else None
-                if average:
-                    checks = {2: f"volume_vs_ma{average[1]}_pct"}
-                if volume_table and label == "当日成交量":
-                    checks = {2: "volume_vs_previous_session_pct"}
+                        amount_ref = ("previous.volume" if period == 1 else f"technical_facts.daily.volume_ma{period}")
+                        change_ref = ("volume_vs_previous_session_pct" if period == 1 else f"volume_vs_ma{period}_pct")
+                        comparison_refs = (
+                            (f"price_behavior.comparison_close_{period}",
+                             f"price_behavior.comparison_close_{period}_pct", "元"),
+                            (amount_ref, f"price_behavior.{change_ref}", "万"),
+                            (f"price_behavior.comparison_turnover_{period}",
+                             f"price_behavior.comparison_turnover_{period}_pct", "亿"),
+                        )
+                        for column, (base_ref, pct_ref, display_unit) in enumerate(comparison_refs, 1):
+                            base, change = facts.get(base_ref), facts.get(pct_ref)
+                            if base is None and change is None:
+                                continue
+                            parts = re.split(r"\s*<br\s*/?>\s*", row[column], flags=re.I) if len(row) > column else []
+                            if len(parts) != 2 or not all(
+                                _check_number(part, source or {"value": None})
+                                and ((part.endswith(display_unit) if position == 0 and display_unit != "元"
+                                      else part.startswith(("+", "-")) if position == 1 else True)
+                                     if source and source["value"] is not None else True)
+                                for position, (part, source) in enumerate(zip(parts, (base, change)))
+                            ):
+                                issues.append(f"1.3「{label}」第 {column} 个数据列的基准值或变化率与数据包不符")
                 candle = {"当日振幅": "session_amplitude_current", "K线实体": "candle_body",
                           "上影线": "upper_shadow", "下影线": "lower_shadow",
                           "收盘区间位置": "candle_close_position"}
@@ -280,9 +320,6 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                     ref = f"price_behavior.{field}"
                     if ref in facts:
                         bindings[(table, index, column)] = (ref, facts[ref]["adjustment"])
-                        if ((period_performance or volume_table) and facts[ref]["value"] is not None
-                                and (len(row) <= column or not row[column].startswith(("+", "-")))):
-                            issues.append(f"{label}的变化百分比须带正负号")
                 match = re.fullmatch(r"(周线)?EXPMA(5|12|20|50|120)", label)
                 if match and len(row) in (5, 7):
                     period = "weekly" if match[1] else "daily"
@@ -312,19 +349,12 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                         issues.append(f"{label} 缺少可用指标，须说明原因")
                 window = re.fullmatch(r"近(\d+)个交易日", label)
                 if window and recent_performance and len(row) == 4:
-                    ref = f"price_behavior.return_{window[1]}"
-                    if ref in facts:
-                        bindings[(table, index, 1)] = (ref, facts[ref]["adjustment"])
-                    changes = [facts.get(f"price_behavior.{field}_window_change_{window[1]}")
-                               for field in ("volume", "turnover")]
-                    if any(item and item["value"] is not None for item in changes):
-                        cells = re.split(r"\s*[/、；;]\s*", row[2])
-                        if len(cells) != 2 or not all(
-                            _check_number(re.sub(r"^[^=:：]*[=:：]\s*", "", cell), item or {"value": None})
-                            for cell, item in zip(cells, changes)
-                        ):
-                            issues.append(f"{label}的成交量或成交额变化与等长窗口计算不符")
-    chapter = markdown.partition("## 第十章：明日交易预案")[2]
+                    for column, field in ((1, "return"), (2, "volume_window_change"),
+                                          (3, "turnover_window_change")):
+                        ref = f"price_behavior.{field}_{window[1]}"
+                        if ref in facts:
+                            bindings[(table, index, column)] = (ref, facts[ref]["adjustment"])
+    chapter = report_section(markdown, "明日交易预案")
     chapter_tables = list(tables(chapter))
     if chapter_tables:
         chapter_start = len(actual) - len(chapter_tables)
@@ -339,7 +369,7 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
             if packet_mode and level in levels:
                 for column, key in ((1, "price"), (2, "distance_pct")):
                     bindings[(chapter_start, idx, column)] = (f"levels.{level}.{key}", "none")
-        if not plan and (not packet_mode or inputs["quality_status"] == "C"):
+        if not plan and (not packet_mode or grade not in TRADE_PLAN_GRADES):
             if "N/A" not in chapter or any(
                 len(row) > 1 and row[0] != "P 当前收盘价" and not NA.fullmatch(row[1])
                 for index, table in enumerate(chapter_tables) for row in table
@@ -349,13 +379,13 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
         elif plan and len(chapter_tables) > 1:
             interval = next((row for row in chapter_tables[1] if row[0] == "明日参考运行区间"), ())
             if len(interval) < 3 or any(not value or NA.fullmatch(value) for value in interval[1:3]):
-                issues.append("已有冻结预案，第10.2节须填写参考观察区间及依据")
+                issues.append("已有冻结预案，第7.3节须填写参考观察区间及依据")
             for label in ("触发条件", "观察区间", "走弱触发条件"):
                 if not re.search(rf"(?mi)^- {label}：(?!N/A\b)\S[^\n]*", chapter):
-                    issues.append(f"已有冻结预案，第十章须填写{label}")
-            checklist = chapter.partition("### 10.6 明日重点观察清单")[2]
+                    issues.append(f"已有冻结预案，第七章须填写{label}")
+            checklist = report_section(chapter, "明日重点观察清单")
             if not re.search(r"(?mi)^\d+[.] (?!N/A\b)\S[^\n]*", checklist):
-                issues.append("已有冻结预案，第10.6节须填写至少一项可执行观察")
+                issues.append("已有冻结预案，第7.7节须填写至少一项可执行观察")
         elif packet_mode and len(chapter_tables) > 1 and levels:
             structure = payload["price_levels"]
             expected_fields = structure.get("scenario_facts") or scenario_facts(levels, structure["close"])
@@ -370,12 +400,12 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                 if is_range:
                     fact.update(range=value, require_range=True)
                 if not _check_number(row[1], fact) or (value is not None and NA.fullmatch(row[2])):
-                    issues.append(f"10.2「{row[0]}」须填写与数据包一致的值及依据，无法计算时说明原因")
+                    issues.append(f"7.3「{row[0]}」须填写与数据包一致的值及依据，无法计算时说明原因")
     if packet_mode:
         change = facts.get("price_behavior.volume_vs_previous_session_pct", {}).get("value")
         daily_return = facts.get("price_behavior.return_1", {}).get("value")
         if change is not None and daily_return is not None:
-            section = markdown.partition("### 2.5 量价结构判断")[2].partition("\n### ")[0]
+            section = report_section(markdown, "量价结构判断")
             for label, observed in (
                 ("放量上涨", daily_return > 0 and change > 0),
                 ("缩量上涨", daily_return > 0 and change < 0),
@@ -383,7 +413,7 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
             ):
                 answer = "是" if observed else "否"
                 if not re.search(rf"(?m)^- 是否{label}：{answer}(?:[，。；、\s]|$)", section):
-                    issues.append(f"2.5 {label}判断须按当日涨跌和相对上一交易日的成交量填写为「{answer}」")
+                    issues.append(f"1.4 {label}判断须按当日涨跌和相对上一交易日的成交量填写为「{answer}」")
     extra = manifest.get("bindings", [])
     if not isinstance(extra, list):
         issues.append("清单 bindings 必须是数组")

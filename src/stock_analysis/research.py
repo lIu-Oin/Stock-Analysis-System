@@ -12,9 +12,11 @@ from .analysis_metrics import (
 from .indicators import calculate_technical
 from .models import MARKET_TZ, DataError, MarketError, stock_code, validate_window
 from .price_levels import PARAMETERS
+from .quality import GRADE_SCHEME
 from .quant_results import persist_results, research_pivot_reference, research_price_levels, technical_series_cache
+from .raw_report import stored_report_raw
 from .repository import record_versions
-from .sectors import stored_sector_metrics
+from .sectors import report_sector_metrics, stored_sector_metrics
 from .web_moneyflow import stored_moneyflow
 
 
@@ -25,16 +27,16 @@ def grade_research(modules):
     if blockers:
         grade = "D"
     elif any(name in missing for name in ("history", "indicators")):
-        grade = "C"
+        grade = "B"
     else:
-        grade = "B" if missing else "A"
-    return {"grade": grade, "policy_version": "3.0", "missing_modules": missing,
+        grade = "A" if missing else "SSS"
+    return {"grade": grade, "policy_version": "3.0", "grade_scheme": GRADE_SCHEME, "missing_modules": missing,
             "blocking_issues": blockers, "reasons": {name: modules[name]["reason"] for name in missing},
             "allowed_sections": ["data_verification"] if grade == "D" else
             ["data_verification", *(name for name in modules if name not in missing)]}
 
 
-def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
+def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark, concept=None):
     with storage.connect_read_only() as con, storage.transaction(con):
         def visible(endpoint):
             return record_versions(storage, con, endpoint, symbol, source, mode="as_of", as_of=cutoff)
@@ -62,6 +64,11 @@ def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
                                                      start, end, cutoff) if sector and benchmark else
                       module({}, reason="未指定已核验的个股板块和比较基准"),
         }
+        if sector or concept:
+            loaders["sector_report"] = lambda: report_sector_metrics(
+                storage, con, symbol, source, end, cutoff,
+                {"industry": sector, "benchmark": benchmark, "concept": concept},
+            )
         results = {}
         for name, load in loaders.items():
             try:
@@ -72,7 +79,7 @@ def _auxiliary(storage, symbol, source, start, end, cutoff, sector, benchmark):
 
 
 def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of=None,
-                          sector=None, benchmark=None, api_confirmation=False, persist=False,
+                          sector=None, benchmark=None, concept=None, api_confirmation=False, persist=False,
                           allow_shorter_history=False, level_parameters=PARAMETERS):
     symbol = stock_code(symbol)
     now = service.clock()
@@ -161,7 +168,7 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
     }
     analytics = {}
     if all(modules[name]["status"] == "COMPLETE" for name in ("security", "target_date", "target_daily")):
-        analytics = _auxiliary(service.storage, symbol, service.source, start, end, cutoff, sector, benchmark)
+        analytics = _auxiliary(service.storage, symbol, service.source, start, end, cutoff, sector, benchmark, concept)
         analytics["moneyflow"] = stored_moneyflow(
             service.storage, symbol, end, expected if history_ready else (), cutoff,
         )
@@ -172,6 +179,13 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
         except ArithmeticError:
             analytics["price_behavior"] = module({}, reason="量价浮点运算超出有效范围")
         analytics["technical_facts"] = technical_facts(indicators, as_of=cutoff)
+        try:
+            analytics["report_raw"] = stored_report_raw(
+                service.storage, symbol, end, windows.get("previous_daily"), cutoff,
+                source=service.source, current=bar,
+            )
+        except (MarketError, duckdb.Error, KeyError, ValueError, TypeError) as exc:
+            analytics["report_raw"] = module({}, reason=f"报告原值回读失败（{type(exc).__name__}）")
     else:
         analytics = {name: module({}, reason="核心证据未通过，仅交付数据核验")
                      for name in ("sector", "financials", "valuation", "moneyflow", "news")}
@@ -207,12 +221,12 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
 
 
 def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
-                     sector=None, benchmark=None, workflow_id=None, historical_research=None,
+                     sector=None, benchmark=None, concept=None, workflow_id=None, historical_research=None,
                      api_confirmation=False):
     symbol = stock_code(symbol)
     payload = build_research_inputs(
         service, symbol, start, end, sync=sync, as_of=as_of,
-        sector=sector, benchmark=benchmark, api_confirmation=api_confirmation,
+        sector=sector, benchmark=benchmark, concept=concept, api_confirmation=api_confirmation,
     )
     if workflow_id is not None:
         payload.update(workflow_id=workflow_id, historical_research=historical_research)

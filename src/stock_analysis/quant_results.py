@@ -116,6 +116,8 @@ def persist_results(storage, payload):
         return
     rows = []
     for module, section in payload["analysis_modules"].items():
+        if module == "report_raw":
+            continue  # Raw observations already live in research_evidence.
         for name, fact in section.get("facts", {}).items():
             period = name.split(".", 1)[0] if module == "technical_facts" else "as_of"
             if module == "technical_facts":

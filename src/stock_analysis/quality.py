@@ -6,6 +6,20 @@ from datetime import date, datetime, time, timedelta, timezone
 from .models import MARKET_TZ, DataError, validate_window
 
 
+GRADE_SCHEME = "SSS/A/B/D"
+FORMAL_GRADES = frozenset({"SSS", "A", "B"})
+TRADE_PLAN_GRADES = frozenset({"SSS", "A"})
+
+
+def effective_report_grade(grade, scheme=None):
+    """Interpret a frozen grade without changing its label or evidence hash."""
+    if scheme is None:
+        return {"A": "SSS", "B": "A", "C": "B", "D": "D"}.get(grade)
+    if scheme == GRADE_SCHEME and grade in FORMAL_GRADES | {"D"}:
+        return grade
+    return None
+
+
 def utc_now():
     return datetime.now(timezone.utc)
 

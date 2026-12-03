@@ -4,13 +4,16 @@ from datetime import date
 
 from .models import DataError, number
 from .evaluation import RULES
+from .quality import TRADE_PLAN_GRADES, effective_report_grade
 
 
 def freeze_plan(storage, research, plan):
     source = storage.read_evidence("stock_research", research["symbol"], research["source"],
                                    research["data_date"], research["data_version"])
-    if source is None or source["quality_status"] not in ("A", "B"):
-        raise DataError("冻结预案需要已保存且核心数据完整的 A 或 B 级研判输入")
+    if source is None or effective_report_grade(
+        source["quality_status"], source["payload"].get("data_quality", {}).get("grade_scheme"),
+    ) not in TRADE_PLAN_GRADES:
+        raise DataError("冻结预案需要已保存且核心数据完整的 SSS 或 A 级研判输入（旧制 A 或 B 级）")
     rules = plan.get("evaluation_rules")
     if rules is not None and (not isinstance(rules, dict) or any(RULES.get(key) != value
                                                                  for key, value in rules.items())):

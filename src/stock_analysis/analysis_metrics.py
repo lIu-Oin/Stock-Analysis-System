@@ -143,6 +143,17 @@ def price_behavior(rows, target, indicators, *, series, as_of, previous_daily=No
         add(f"volume_vs_ma{window}_pct", change, "%",
             "同口径当日成交量 / 含当日的对应窗口算术均量 − 1", window=window,
             reason="对应窗口样本不足或均量为零")
+    for window in (1, 5, 10, 20):
+        sample = rows[-2:-1] if window == 1 else rows[-window:]
+        basis = "上一有效交易日原值" if window == 1 else "含基准日的有效交易日算术平均"
+        for field, unit in (("close", "CNY"), ("turnover", "CNY")):
+            reference = sum(row[field] for row in sample) / window if len(sample) == window else None
+            add(f"comparison_{field}_{window}", reference, unit, basis,
+                window=2 if window == 1 else window)
+            comparison = (rows[-1][field] / reference - 1) * 100 if reference and reference > 0 else None
+            add(f"comparison_{field}_{window}_pct", comparison, "%", "基准日数值 / 比较基准 − 1",
+                window=2 if window == 1 else window)
+
     turnover = rows[-2]["turnover"] if len(rows) >= 2 else None
     add("turnover_change", (rows[-1]["turnover"] / turnover - 1) * 100 if turnover and turnover > 0 else None,
         "%", "当日成交额 / 前一有效日成交额 − 1", window=2)
