@@ -5,26 +5,8 @@ from dataclasses import asdict
 
 from .evidence import encode_evidence
 from .models import stock_code
+from .pivot_points import METRIC as PIVOT_METRIC, VERSION as PIVOT_VERSION, pivot_reference
 from .price_levels import PARAMETERS, VERSION as LEVEL_VERSION, calculate_levels
-from .pivot_points import METRIC as PIVOT_METRIC, VERSION as PIVOT_VERSION, calculate_pivots
-
-
-def pivot_basis(payload):
-    bar = payload.get("target_daily") or {}
-    return {"value": None, "basis": "Traditional Pivot Points：同日不复权最高价、最低价、收盘价",
-            "inputs": [{key: bar.get(key) for key in ("trade_date", "adjust", "high", "low", "close",
-                                                     "observation_raw_id", "data_version")}],
-            "window": {"sessions": 1}, "version": PIVOT_VERSION, "price_adjustment": "none",
-            "start": payload["end"], "end": payload["end"]}
-
-
-def research_pivots(storage, payload):
-    key = _result_key(payload, "daily", PIVOT_METRIC, pivot_basis(payload))
-    with storage.connect_read_only() as con:
-        stored = _read_result(con, key)
-    if stored and stored[0]:
-        return json.loads(stored[0])
-    return calculate_pivots(payload.get("target_daily"), payload["end"])
 
 
 def price_level_basis(payload, *, parameters=PARAMETERS):
@@ -57,6 +39,27 @@ def research_price_levels(storage, payload, rows, indicators, *, parameters=PARA
 def _basis(fact):
     return {key: value for key, value in fact.items()
             if key not in {"value", "inputs", "as_of", "reason"}}
+
+
+def research_pivot_reference(storage, payload, *, parameters=PARAMETERS):
+    bar = payload["target_daily"]
+    day = payload["end"]
+    structure = payload["price_levels"]
+    basis = price_level_basis(payload, parameters=parameters)
+    fact = {"value": None, "basis": "同日不复权传统枢轴点与既有价格带匹配",
+            "inputs": [*basis["inputs"], bar.get("adjust"), structure["version"]],
+            "window": basis["window"], "version": PIVOT_VERSION, "price_adjustment": "none",
+            "start": basis["start"], "end": day}
+    key = _result_key(payload, "daily", PIVOT_METRIC, fact)
+    with storage.connect_read_only() as con:
+        stored = _read_result(con, key)
+    if stored:
+        result = json.loads(stored[0]) if stored[0] is not None else None
+        # Retain the recorded failure reason from the same inputs.
+        reason = None if result is not None else pivot_reference(bar, day, structure)[1]
+    else:
+        result, reason = pivot_reference(bar, day, structure)
+    return {**fact, "value": result, "reason": reason}
 
 
 def _result_key(payload, period, metric, fact):
@@ -119,17 +122,14 @@ def persist_results(storage, payload):
                 indicators = payload["indicators"]
                 fact.update(window=indicators["parameters"], version=indicators["calculation_version"],
                             start=indicators[period]["start_date"], end=indicators[period]["end_date"])
-            rows.append((period, f"{module}.{name}", fact))
+            if module == "pivot_reference":
+                rows.append(("daily", PIVOT_METRIC, fact))
+            else:
+                rows.append((period, f"{module}.{name}", fact))
     levels = payload.get("price_levels")
     if levels:
         rows.append(("daily", "price_levels.structure", {
             **price_level_basis(payload), "window": levels["parameters"], "value": levels,
-        }))
-    pivots = payload.get("traditional_pivots")
-    if pivots:
-        rows.append(("daily", PIVOT_METRIC, {
-            **pivot_basis(payload), "value": pivots if not pivots.get("reason") else None,
-            "reason": pivots.get("reason"),
         }))
     verification = payload.get("historical_verification")
     if verification:
@@ -160,8 +160,6 @@ def persist_results(storage, payload):
             stored, = _read_result(con, key)
             if metric == "price_levels.structure":
                 payload["price_levels"] = json.loads(stored)
-            elif metric == PIVOT_METRIC and stored is not None:
-                payload["traditional_pivots"] = json.loads(stored)
             elif stored is not None:
                 fact["value"] = json.loads(stored)
 

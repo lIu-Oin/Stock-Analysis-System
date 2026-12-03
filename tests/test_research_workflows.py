@@ -8,7 +8,7 @@ from unittest.mock import Mock
 from stock_analysis.migrations import SCHEMA_VERSION
 from stock_analysis.models import MARKET_TZ, DataError
 from stock_analysis.plans import freeze_plan, verify_plan_touches
-from stock_analysis.report_evidence import freeze_report, report_template
+from stock_analysis.report_evidence import TEMPLATE, freeze_report
 from stock_analysis.research import grade_research, prepare_research
 from stock_analysis.sectors import prepare_sector
 from stock_analysis.storage import MarketStorage
@@ -70,7 +70,7 @@ class ResearchWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(DataError, "报告章节"):
             freeze_report(self.storage, record, "## 报告基本信息\n")
 
-        markdown = report_template().split("## 报告基本信息", 1)[1]
+        markdown = TEMPLATE.read_text(encoding="utf-8").split("## 报告基本信息", 1)[1]
         markdown = "## 报告基本信息" + markdown
         metadata = {"股票代码": self.symbol, "数据截止时间": f"{self.end} 15:00", "数据质量评级": "B"}
         for field, value in metadata.items():

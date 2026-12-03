@@ -49,12 +49,10 @@ def process_report(packet, markdown, *, now, archive_root=None, revision=None):
                             if item.get("status") in labels)
         if details:
             summary["observation"] = f"{event['trade_date']} 原价位验证 {details}"
-    pivots = payload.get("traditional_pivots")
-    structure = pivots or payload.get("price_levels", {})
     return archive_packet_report({
         **inputs,
         "payload": {"markdown": markdown, "manifest": {"tracking": summary}, "revision_reason": revision,
                     "core_close": payload["target_daily"]["close"],
-                    "plan_levels": ({key: value for key, value in structure.get("levels", {}).items()
-                                     if value and key != "P"} if pivots or grade != "C" else {})},
+                    "plan_levels": ({key: value for key, value in payload.get("price_levels", {}).get("levels", {}).items()
+                                     if value} if grade != "C" else {})},
     }, archive_root)

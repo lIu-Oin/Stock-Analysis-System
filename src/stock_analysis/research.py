@@ -12,8 +12,7 @@ from .analysis_metrics import (
 from .indicators import calculate_technical
 from .models import MARKET_TZ, DataError, MarketError, stock_code, validate_window
 from .price_levels import PARAMETERS
-from .pivot_points import cross_checks
-from .quant_results import persist_results, research_pivots, research_price_levels, technical_series_cache
+from .quant_results import persist_results, research_pivot_reference, research_price_levels, technical_series_cache
 from .repository import record_versions
 from .sectors import stored_sector_metrics
 from .web_moneyflow import stored_moneyflow
@@ -196,19 +195,14 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
         payload["price_levels"] = research_price_levels(
             service.storage, payload, accepted_forward, indicators, parameters=level_parameters,
         )
-        pivots = payload["traditional_pivots"] = research_pivots(service.storage, payload)
-        if not pivots.get("reason"):
-            analytics["pivot_cross_checks"] = {"status": "AVAILABLE", "facts": {"technical": {
-                "value": cross_checks(pivots, payload["price_levels"], accepted_forward),
-                "basis": "枢轴点与同口径日线 MA、ATR 和历史结构交叉验证",
-                "inputs": [indicators["input_hash"], indicators["calculation_version"],
-                           payload["price_levels"]["version"], pivots["version"],
-                           payload["target_daily"].get("observation_raw_id")],
-                "window": payload["price_levels"]["parameters"],
-                "start": indicators["input_start"], "end": end,
-                "version": pivots["version"], "price_adjustment": "none",
-            }}}
+        reference = research_pivot_reference(service.storage, payload, parameters=level_parameters)
+        analytics["pivot_reference"] = {
+            "status": "AVAILABLE" if reference["value"] is not None else "UNAVAILABLE",
+            "reason": reference["reason"], "facts": {"candidates": reference},
+        }
         persist_results(service.storage, payload)
+        if reference["value"] is not None:
+            payload["price_levels"]["pivot_reference"] = reference["value"]
     return payload
 
 

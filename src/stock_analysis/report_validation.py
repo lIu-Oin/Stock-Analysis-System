@@ -5,7 +5,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from .models import MARKET_TZ, DataError
-from .report_evidence import HEADINGS, _table_headers, report_data_cutoff, report_template
+from .report_evidence import HEADINGS, TEMPLATE, _table_headers, report_data_cutoff
 from .price_levels import scenario_facts
 
 CORE_CELLS = {
@@ -134,8 +134,7 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
     if not isinstance(markdown, str) or len(markdown) > 1_000_000:
         return {"valid": False, "issues": ["报告正文必须为有界 UTF-8 Markdown"], "manual_review": []}
     markdown = markdown.replace("\r\n", "\n")
-    pivots = payload.get("traditional_pivots") if packet_mode else None
-    template = report_template(traditional_pivots=pivots is not None)
+    template = TEMPLATE.read_text(encoding="utf-8")
     supported = {"schema_version", "data_version", "policy_version", "calculation_version",
                  "plan_version", "review", "bindings", "tracking", "public_data_reviewed"}
     if set(manifest) - supported:
@@ -214,12 +213,12 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
         issues.append("C 级或非实际价格口径的预案不可用于正式交易章节")
     facts = source_facts(inputs, plan)
     if packet_mode:
-        levels = (pivots or payload.get("price_levels", {})).get("levels", {})
+        levels = payload.get("price_levels", {}).get("levels", {})
         for label, level in levels.items():
             for field, unit in (("price", "CNY"), ("distance_pct", "%")):
                 bounds = (level["range"] if field == "price" else level.get("distance_range_pct")) if level else None
                 facts[f"levels.{label}.{field}"] = {
-                    "value": level[field] if level and (pivots or inputs["quality_status"] != "C") else None,
+                    "value": level[field] if level and inputs["quality_status"] != "C" else None,
                     "unit": unit, "adjustment": "none",
                     "range": bounds,
                     "require_range": bool(bounds and f"{bounds[0]:.2f}" != f"{bounds[1]:.2f}"),
@@ -333,20 +332,14 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
             if not row:
                 continue
             field = {"S1 第一支撑位": "plan.support", "R1 第一压力位": "plan.resistance",
-                     "P 当前收盘价": "core.close", "C 实际收盘价": "core.close"}.get(row[0])
+                     "P 当前收盘价": "core.close"}.get(row[0])
             if field and (plan or field == "core.close"):
                 bindings[(chapter_start, idx, 1)] = (field, "none")
             level = row[0].split()[0] if row[0].strip() else ""
             if packet_mode and level in levels:
                 for column, key in ((1, "price"), (2, "distance_pct")):
                     bindings[(chapter_start, idx, column)] = (f"levels.{level}.{key}", "none")
-                if pivots and levels[level] and (len(row) < 5 or row[4] != levels[level]["reachability"]):
-                    issues.append(f"{level} 的涨跌停可达性与数据包不符")
-                if pivots and levels[level] and (len(row) < 3
-                        or not re.fullmatch(r"[+-]?\d+\.\d{2}(?:\s*(?:元|CNY))?", row[1])
-                        or not re.fullmatch(r"[+-]\d+\.\d{2}%", row[2])):
-                    issues.append(f"{level} 的价格及距收盘价幅度须保留两位小数，幅度须带正负号")
-        if not plan and (not packet_mode or (not pivots and inputs["quality_status"] == "C")):
+        if not plan and (not packet_mode or inputs["quality_status"] == "C"):
             if "N/A" not in chapter or any(
                 len(row) > 1 and row[0] != "P 当前收盘价" and not NA.fullmatch(row[1])
                 for index, table in enumerate(chapter_tables) for row in table
@@ -364,15 +357,8 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
             if not re.search(r"(?mi)^\d+[.] (?!N/A\b)\S[^\n]*", checklist):
                 issues.append("已有冻结预案，第10.6节须填写至少一项可执行观察")
         elif packet_mode and len(chapter_tables) > 1 and levels:
-            structure = pivots or payload["price_levels"]
-            expected_fields = structure["scenario_facts"] if pivots else (
-                structure.get("scenario_facts") or scenario_facts(levels, structure["close"]))
-            if pivots and pivots.get("reason"):
-                expected_fields = {row[0]: (None, "CNY") for row in chapter_tables[1] if row}
-            elif pivots:
-                auxiliary = payload.get("price_levels", {}).get("scenario_facts", {})
-                expected_fields = {**expected_fields, "综合观察区间": auxiliary.get(
-                    "明日参考运行区间", (None, "CNY"))}
+            structure = payload["price_levels"]
+            expected_fields = structure.get("scenario_facts") or scenario_facts(levels, structure["close"])
             for row in chapter_tables[1]:
                 if len(row) != 3 or not row[0]:
                     continue

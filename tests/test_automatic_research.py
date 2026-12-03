@@ -1,6 +1,5 @@
 import io
 import json
-import re
 import unittest
 from contextlib import redirect_stdout
 from datetime import date, datetime, timedelta
@@ -79,31 +78,6 @@ class AutomaticResearchTests(unittest.TestCase):
                                  ("收盘区间位置", "0.67")):
                 packet_markdown = packet_markdown.replace(
                     f"| {field} | N/A（隔离样本未提供） |", f"| {field} | {value} |",
-                )
-            pivots = packet_run["packet"]["traditional_pivots"]
-            packet_markdown = packet_markdown.replace("测算依据 | 参考强度", "测算依据 | 涨跌停可达性")
-            packet_markdown = packet_markdown.replace("| P 当前收盘价 |", "| C 实际收盘价 |")
-            packet_markdown = packet_markdown.replace("| C 实际收盘价 |",
-                "| P 枢轴点 | 待填 | 待填 | 传统枢轴点 | 待核实 |\n| C 实际收盘价 |")
-            for label, value in pivots["levels"].items():
-                packet_markdown = re.sub(
-                    rf"(?m)^(\| {label} [^|]+\|).*$",
-                    lambda match: f"{match[1]} {value['price']:.2f} 元 | {value['distance_pct']:+.2f}%"
-                                  f" | 传统枢轴点 | {value['reachability']} |", packet_markdown, count=1,
-                )
-            packet_markdown = packet_markdown.replace("| 强势观察区间 |",
-                "| 综合观察区间 | N/A（隔离样本未提供） | N/A（隔离样本未提供） |\n| 强势观察区间 |")
-            for label, (value, unit) in pivots["scenario_facts"].items():
-                if value is None:
-                    continue
-                if isinstance(value, list):
-                    number = f"{value[0]:.2f}–{value[1]:.2f} 元"
-                elif unit == "%":
-                    number = f"{value:+.2f}%"
-                else:
-                    number = f"{value:.2f} 元"
-                packet_markdown = re.sub(
-                    rf"(?m)^\| {label} \|.*$", f"| {label} | {number} | 枢轴点区间 |", packet_markdown,
                 )
             markdown_path.write_text(packet_markdown, encoding="utf-8")
             self.assertTrue(invoke("report", *packet_args, stdin=packet_json)["valid"])
