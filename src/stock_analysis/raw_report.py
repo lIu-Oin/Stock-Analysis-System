@@ -103,12 +103,21 @@ def _observation(row, symbol, now, source):
                       scope=row["scope"], basis=row["basis"], published_at=published.isoformat(),
                       report_number=_text(row, "report_number", 100))
     elif category == "announcement":
-        published = _time(row["published_at"], now)
+        publication = _text(row, "published_at", 100)
+        date_only = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", publication) is not None
+        if date_only:
+            published_day = iso_date(publication)
+        else:
+            published = _time(publication, now)
+            if published > observed:
+                raise ValueError("公告披露时间不能晚于来源观测时间")
+            published_day = published.astimezone(MARKET_TZ).date()
+            publication = published.isoformat()
         if (field not in ("buyback", "reduction", "unlock", "inquiry", "other")
-                or record["unit"] != "条目" or published > observed
-                or published.astimezone(MARKET_TZ).date() != day):
+                or record["unit"] != "条目" or published_day != day):
             raise ValueError("公告必须对应可核实的正式披露日")
-        record.update(value=_text(row, "value", 1000), published_at=published.isoformat(),
+        record.update(value=_text(row, "value", 1000), published_at=publication,
+                      publication_precision="date" if date_only else "timestamp",
                       report_number=_text(row, "report_number", 100))
     elif category == "sector":
         if (field not in ("industry", "concept") or record["unit"] != "条目"

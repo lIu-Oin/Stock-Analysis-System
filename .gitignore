@@ -24,17 +24,7 @@ __pycache__/
 .research-*
 *.tmp
 
-# DuckDB 运行文件和本地迁移产物
+# 本地数据库、迁移产物、日志和私有报告
+/data/
 *.duckdb.*.lock
 *.duckdb.wal
-/data/v5-migration-*
-/data/v6-migration-*
-/data/market-before-report-removal-*.duckdb
-/data/**/*-backup.duckdb
-/data/**/backup.duckdb
-/data/**/*.duckdb.backup.json
-/data/**/*-rehearsal.duckdb
-/data/**/drill.duckdb
-
-# 本地运行日志和私有 Markdown 报告
-/data/operations.log*

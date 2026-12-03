@@ -5,7 +5,9 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from .models import MARKET_TZ, DataError
-from .report_evidence import HEADINGS, TEMPLATE, _table_headers, report_data_cutoff, report_section
+from .report_evidence import (
+    HEADINGS, _table_headers, report_data_cutoff, report_section, report_template, valid_history_section,
+)
 from .price_levels import scenario_facts
 from .quality import FORMAL_GRADES, TRADE_PLAN_GRADES, effective_report_grade
 from .web_sources import unlisted_urls
@@ -138,7 +140,9 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
     if not isinstance(markdown, str) or len(markdown) > 1_000_000:
         return {"valid": False, "issues": ["报告正文必须为有界 UTF-8 Markdown"], "manual_review": []}
     markdown = markdown.replace("\r\n", "\n")
-    template = TEMPLATE.read_text(encoding="utf-8")
+    template = report_template(payload)
+    if not valid_history_section(markdown, payload):
+        issues.append("未找到原始报告时，第六章须使用模版规定的一句说明")
     template_notes = {
         line.lstrip("> ").strip()
         for block in re.findall(r"<!-- template-only\s*\n(.*?)-->", template, re.S)

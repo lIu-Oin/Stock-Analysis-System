@@ -64,9 +64,15 @@ def _security_folder(root, symbol, name=None):
 def _bounded_bytes(path):
     with _safe(path).open("rb") as stream:
         value = stream.read(MAX_REPORT_BYTES + 1)
-    if len(value) > MAX_REPORT_BYTES:
-        raise DataError("历史或归档文件超过大小限制")
+    _check_size(path, value)
     return value
+
+
+def _check_size(path, value):
+    if len(value) > MAX_REPORT_BYTES:
+        if path.name == TRACKING:
+            raise DataError("跟踪档案超过 1 MB，须整理现有档案后重试")
+        raise DataError("历史或归档文件超过大小限制")
 
 
 def history_refs(storage, root, symbol, end, as_of):
@@ -328,16 +334,11 @@ def archive_packet_report(report, root):
 def _write_archive(item, report, *, after_report=None, progress=None):
     root = Path(item["archive_root"])
     target, tracking = _archive_paths(root, item)
-    target.parent.mkdir(parents=True, exist_ok=True)
     raw = report["payload"]["markdown"].encode("utf-8")
-    if not target.exists():
-        _atomic_write(target, raw, replace=False)
-    if _sha(_bounded_bytes(target)) != item["markdown_hash"]:
+    _check_size(target, raw)
+    report_exists = target.exists()
+    if report_exists and _sha(_bounded_bytes(target)) != item["markdown_hash"]:
         raise DataError("正式报告文件已存在且内容冲突，已禁止覆盖")
-    if after_report:
-        after_report()
-    if progress:
-        progress("UPDATE_TRACKING")
     represented = _index_entry(report, target)
     if tracking.exists():
         current = _bounded_bytes(tracking).decode("utf-8-sig")
@@ -346,13 +347,27 @@ def _write_archive(item, report, *, after_report=None, progress=None):
     link = f"](<{target.name}>)"
     if current.count(link) > 1 or (link in current and represented.strip() not in current.splitlines()):
         raise DataError("档案已有冲突或重复链接")
+    updated = None
     if link not in current:
         if INDEX_HEADER in current:
             index = current.index(INDEX_HEADER) + len(INDEX_HEADER)
             current = current[:index] + represented + current[index:]
         else:
             current = current.rstrip() + "\n\n" + INDEX_HEADER + represented
-        _atomic_write(tracking, _tracking_summary(current, report).encode("utf-8-sig"), replace=True)
+        updated = _tracking_summary(current, report).encode("utf-8-sig")
+        _check_size(tracking, updated)
+
+    if not report_exists:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(target, raw, replace=False)
+        if _sha(_bounded_bytes(target)) != item["markdown_hash"]:
+            raise DataError("正式报告文件未通过写入校验")
+    if after_report:
+        after_report()
+    if progress:
+        progress("UPDATE_TRACKING")
+    if updated is not None:
+        _atomic_write(tracking, updated, replace=True)
     return verify_archive(item, report)
 
 
@@ -404,7 +419,9 @@ def record_plan_evaluation(storage, task, evaluation):
                 text = text.rstrip() + "\n" + line
             else:
                 text = text.rstrip() + "\n\n## 预案评价\n\n" + line
-            _atomic_write(tracking, text.encode("utf-8-sig"), replace=True)
+            updated = text.encode("utf-8-sig")
+            _check_size(tracking, updated)
+            _atomic_write(tracking, updated, replace=True)
         if _bounded_bytes(tracking).decode("utf-8-sig").count(marker) != 1:
             raise DataError("评价索引未通过核验")
         verify_archive(archive, report)

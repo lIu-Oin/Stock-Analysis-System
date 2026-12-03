@@ -31,6 +31,32 @@ def _table_headers(text):
     return [tuple(cell.strip() for cell in row.strip("|").split("|")) for row in TABLES.findall(text)]
 
 
+NO_HISTORY = "未找到上一份原始报告，无法验证历史预案。"
+HISTORY_TITLE = "历史追踪及验证"
+
+
+def has_history_report(payload):
+    history = payload.get("historical_research") or {}
+    groups = (history, history.get("additional") or {}) if "reports" in history else history.values()
+    return any(
+        report.get("status") != "HASH_CONFLICT"
+        for group in groups if isinstance(group, dict)
+        for report in group.get("reports", ())
+    )
+
+
+def report_template(payload):
+    template = TEMPLATE.read_text(encoding="utf-8")
+    if has_history_report(payload):
+        return template
+    chapter = report_section(template, HISTORY_TITLE)
+    return template.replace(chapter, f"\n\n{NO_HISTORY}\n\n", 1)
+
+
+def valid_history_section(markdown, payload):
+    return has_history_report(payload) or report_section(markdown, HISTORY_TITLE).strip() == NO_HISTORY
+
+
 def report_data_cutoff(day):
     return release_cutoff(day).strftime("%Y-%m-%d %H:%M")
 
@@ -47,7 +73,9 @@ def freeze_report(storage, research, markdown, *, plan_version=None):
             raise DataError("预案版本与报告输入版本不一致")
     if unlisted_urls(markdown):
         raise DataError("报告包含白名单以外的网页链接")
-    template = TEMPLATE.read_text(encoding="utf-8")
+    template = report_template(inputs["payload"])
+    if not valid_history_section(markdown, inputs["payload"]):
+        raise DataError("未找到原始报告时，第六章须使用模版规定的一句说明")
     if HEADINGS.findall(markdown) != HEADINGS.findall(template):
         raise DataError("报告章节名称、层级或顺序与 V3.0 模版不一致")
     if _table_headers(markdown) != _table_headers(template):
