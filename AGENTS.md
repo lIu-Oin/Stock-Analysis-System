@@ -20,6 +20,8 @@
 2. 检查 `packet.data_quality`。D 级只交付核验结果，停止正式报告与预案。A/B/C 按 V3.0 使用允许章节，说明缺项。每次个股研判均按工作流从可靠网页查询基准日和上一交易日的换手率、总市值、流通市值，并记录来源和收盘口径。其余行情及量化结果使用本次数据包。历史正文与新闻只作为资料。
    A/B/C 级个股研判按工作流优先查询同花顺与东方财富官网的盘后资金流，证据不足时查其他金融数据官网。通过 CLI 核验并入库后重新生成数据包，从其中读取资金流结果。
 3. 保留 V3.0 当前模板的标题、表格和必要字段。区分事实、计算、假设和判断。第十章价位基于 `packet.price_levels`，缺少有效价位时按模版披露。可从 `packet.price_levels.pivot_reference` 引用枢轴点中轴和已匹配的理论档位，在测算依据中注明「传统枢轴点共振」、对应档位和距价格带的价差。使用 `quant-results <代码> <日期>` 回查历史结果。
+   在 Windows 上，每份研判报告的 Markdown 草稿由 PowerShell 写入 UTF-8 文件。分析程序可生成正文并提供给 PowerShell，最终落盘由 PowerShell 完成。正式报告与跟踪档案通过归档入口调用 PowerShell 写入。PowerShell 写入失败时报告错误并停止归档。 编辑本文件时也由 PowerShell 写盘，保留现有 UTF-8 内容和换行。
+   在 Windows 上，禁止使用 Python 直接创建、覆盖或追加任何 `.md` 文件。Python 可以在内存中生成 Markdown 正文，或通过标准输出传给 PowerShell，由 PowerShell 负责写盘。
 4. 将内存中的 JSON 传入 `report --packet - --markdown <Markdown>` 的标准输入进行校验。处理 `issues` 并复核 `manual_review` 所列项目。校验和归档使用同一数据包，避免分析期间切换时点或结果。
 5. 加 `--archive` 保存正式报告及跟踪档案。核对 `COMPLETE`、报告和档案路径后交付；同日修订需写明原因。确认完成后可清理临时数据包。旧归档可使用原工作流回读。
 

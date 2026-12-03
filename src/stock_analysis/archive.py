@@ -2,11 +2,14 @@
 
 import os
 import re
+import shutil
 import stat
+import subprocess
 from datetime import date, datetime, time
 from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
 
 from .models import MARKET_TZ, DataError, stock_code
 from .operations import publish_new_file
@@ -149,18 +152,51 @@ def history_refs(storage, root, symbol, end, as_of):
     return result
 
 
+def _write_with_powershell(path, data):
+    executable = shutil.which("pwsh.exe") or shutil.which("powershell.exe")
+    if not executable:
+        raise DataError("Windows 报告归档需要 PowerShell")
+    command = """
+$ErrorActionPreference = 'Stop'
+$inputStream = [Console]::OpenStandardInput()
+$file = [IO.File]::Open($env:STOCK_ANALYSIS_REPORT_PENDING, 'CreateNew', 'Write', 'None')
+try {
+    $inputStream.CopyTo($file)
+    $file.Flush($true)
+} finally {
+    $file.Dispose()
+}
+"""
+    environment = {**os.environ, "STOCK_ANALYSIS_REPORT_PENDING": str(path)}
+    try:
+        subprocess.run(
+            [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
+            input=data, env=environment, capture_output=True, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise DataError("PowerShell 写入报告失败") from exc
+
+
 def _atomic_write(path, data, *, replace):
     # The temporary file and destination are on one volume.
-    with NamedTemporaryFile(dir=path.parent, prefix=".research-", delete=False) as stream:
-        pending = Path(stream.name)
+    if os.name == "nt":
+        pending = path.with_name(f".research-{uuid4().hex}{path.suffix}")
         try:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
+            _write_with_powershell(pending, data)
         except BaseException:
-            stream.close()
             pending.unlink(missing_ok=True)
             raise
+    else:
+        with NamedTemporaryFile(dir=path.parent, prefix=".research-", delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            except BaseException:
+                stream.close()
+                pending.unlink(missing_ok=True)
+                raise
     try:
         if replace:
             os.replace(pending, path)

@@ -86,7 +86,20 @@ class MarketStorage:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if self.path.exists() and self.path.stat().st_nlink > 1:
             raise DataError("写入拒绝使用存在硬链接的数据库")
-        # Preserve the existing process-wide collection lock filename.
+        conflict = f"数据库锁冲突（{operation}）：{self.path.name}"
+        if os.name == "nt":
+            from ctypes import WinDLL, wintypes
+
+            kernel = WinDLL("kernel32", use_last_error=True)
+            drive_type = kernel.GetDriveTypeW
+            drive_type.argtypes = (wintypes.LPCWSTR,)
+            drive_type.restype = wintypes.UINT
+            # Remote and unknown volumes need a lock shared by all hosts.
+            if drive_type(self.path.anchor) in (2, 3, 6):
+                with self._windows_mutex(kernel, operation, conflict):
+                    yield
+                return
+
         lock_path = self.path.with_name(self.path.name + f".{operation}.lock")
         with lock_path.open("a+b") as lock:
             try:
@@ -100,8 +113,43 @@ class MarketStorage:
 
                     flock(lock.fileno(), LOCK_EX | LOCK_NB)
             except OSError:
-                raise DataError(f"数据库锁冲突（{operation}）：{self.path.name}") from None
+                raise DataError(conflict) from None
             yield
+
+    @contextmanager
+    def _windows_mutex(self, kernel, operation, conflict):
+        from ctypes import WinError, get_last_error, wintypes
+        from hashlib import sha256
+
+        identity = f"{os.path.normcase(str(self.path))}:{operation}"
+        digest = sha256(identity.encode("utf-8")).hexdigest()
+        name = f"Global\\StockAnalysisSystem-{digest}"
+        create = kernel.CreateMutexW
+        create.argtypes = (wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR)
+        create.restype = wintypes.HANDLE
+        release = kernel.ReleaseMutex
+        release.argtypes = (wintypes.HANDLE,)
+        release.restype = wintypes.BOOL
+        close = kernel.CloseHandle
+        close.argtypes = (wintypes.HANDLE,)
+        close.restype = wintypes.BOOL
+
+        # A newly created mutex is owned immediately. An existing one does not
+        # confer ownership, so fail fast as the filesystem lock does.
+        handle = create(None, True, name)
+        error = get_last_error()
+        if not handle:
+            raise WinError(error)
+        try:
+            if error == 183:  # ERROR_ALREADY_EXISTS
+                raise DataError(conflict)
+            try:
+                yield
+            finally:
+                if not release(handle):
+                    raise WinError(get_last_error())
+        finally:
+            close(handle)
 
     def freeze_evidence(self, kind, symbol, source, data_date, quality_status, payload):
         data_version, content = encode_evidence(payload)
