@@ -12,7 +12,8 @@ from .analysis_metrics import (
 from .indicators import calculate_technical
 from .models import MARKET_TZ, DataError, MarketError, stock_code, validate_window
 from .price_levels import PARAMETERS
-from .quant_results import persist_results, research_price_levels, technical_series_cache
+from .pivot_points import cross_checks
+from .quant_results import persist_results, research_pivots, research_price_levels, technical_series_cache
 from .repository import record_versions
 from .sectors import stored_sector_metrics
 from .web_moneyflow import stored_moneyflow
@@ -137,7 +138,8 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
     technical_rows = forward if observed_before else accepted_forward
     technical_dates = expected | {row["trade_date"] for row in technical_rows
                                   if observed_before and row["trade_date"] < observed_before}
-    cache = (partial(technical_series_cache, service.storage, symbol, service.source)
+    cache = (partial(technical_series_cache, service.storage, symbol, service.source,
+                     weekly_count=level_parameters.weekly_window)
              if persist and all(modules[key]["status"] == "COMPLETE"
                                 for key in ("security", "target_date", "target_daily")) else None)
     indicators = calculate_technical(
@@ -194,6 +196,18 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
         payload["price_levels"] = research_price_levels(
             service.storage, payload, accepted_forward, indicators, parameters=level_parameters,
         )
+        pivots = payload["traditional_pivots"] = research_pivots(service.storage, payload)
+        if not pivots.get("reason"):
+            analytics["pivot_cross_checks"] = {"status": "AVAILABLE", "facts": {"technical": {
+                "value": cross_checks(pivots, payload["price_levels"], accepted_forward),
+                "basis": "枢轴点与同口径日线 MA、ATR 和历史结构交叉验证",
+                "inputs": [indicators["input_hash"], indicators["calculation_version"],
+                           payload["price_levels"]["version"], pivots["version"],
+                           payload["target_daily"].get("observation_raw_id")],
+                "window": payload["price_levels"]["parameters"],
+                "start": indicators["input_start"], "end": end,
+                "version": pivots["version"], "price_adjustment": "none",
+            }}}
         persist_results(service.storage, payload)
     return payload
 

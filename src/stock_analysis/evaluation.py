@@ -96,8 +96,11 @@ def evaluate_history_report(service, symbol, references, end, cutoff):
     except (OSError, UnicodeError):
         return {"status": "UNKNOWN", "report": previous, "reason": "原始报告无法读取"}
     prices = {}
-    for row in next(tables(chapter), []):
-        if len(row) > 1 and row[0].split() and row[0].split()[0] in {"P", "S1", "S2", "S3", "R1", "R2", "R3"}:
+    level_rows = next(tables(chapter), [])
+    pivot_report = any(row and row[0] == "P 枢轴点" for row in level_rows)
+    close_key = "C" if pivot_report else "P"
+    for row in level_rows:
+        if len(row) > 1 and row[0].split() and row[0].split()[0] in {close_key, "S1", "S2", "S3", "R1", "R2", "R3"}:
             match = NUMBER.fullmatch(row[1])
             if match and match[2] in (None, "元", "CNY"):
                 price = float(match[1].replace(",", ""))
@@ -108,7 +111,7 @@ def evaluate_history_report(service, symbol, references, end, cutoff):
                     low, high = map(float, interval.groups())
                     if 0 < low <= high:
                         prices[row[0].split()[0]] = [low, high]
-    if not (set(prices) - {"P"}):
+    if not (set(prices) - {close_key}):
         return {"status": "UNKNOWN", "report": previous, "reason": "上份报告缺少可直接验证的价位"}
     with service.storage.connect_read_only() as con, service.storage.transaction(con):
         quality, bars = daily_quality(service.storage, con, symbol, service.source,
@@ -121,9 +124,10 @@ def evaluate_history_report(service, symbol, references, end, cutoff):
     comparable = service.plan_price_comparability(symbol, previous["date"], next_bar["trade_date"], as_of=cutoff)
     if comparable["status"] != "COMPARABLE":
         return {"status": comparable["status"], "report": previous, "reason": comparable["reason"]}
-    tolerance = _original_tolerance(service.storage, symbol, service.source, previous["date"], prices)
+    tolerance = None if pivot_report else _original_tolerance(
+        service.storage, symbol, service.source, previous["date"], prices)
     observed = {label: _observe_zone(next_bar, label, low, high, tolerance)
-                for label, (low, high) in prices.items() if label != "P"}
+                for label, (low, high) in prices.items() if label != close_key}
     scenario = None
     if "S1" in observed and "R1" in observed:
         scenario = ("strong" if observed["R1"]["close_crossed"] else
@@ -131,7 +135,7 @@ def evaluate_history_report(service, symbol, references, end, cutoff):
     close = next_bar["close"]
     event = {"trade_date": next_bar["trade_date"], "close": close, "levels": observed,
              "scenario": scenario, "original_close_change_pct":
-             (close / prices["P"][0] - 1) * 100 if "P" in prices and prices["P"][0] > 0 else None}
+             (close / prices[close_key][0] - 1) * 100 if close_key in prices and prices[close_key][0] > 0 else None}
     return {"status": "COMPLETE", "report": previous, "start": start, "end": next_bar["trade_date"],
             "original_prices": prices, "original_atr_tolerance": tolerance, "events": [event],
             "source_refs": [next_bar.get("observation_raw_id")],

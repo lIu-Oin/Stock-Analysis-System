@@ -13,7 +13,7 @@ from stock_analysis.archive import TRACKING, history_refs
 from stock_analysis.collection import _ms, collect_stock
 from stock_analysis.cli import main
 from stock_analysis.models import MARKET_TZ, DataError
-from stock_analysis.report_evidence import TEMPLATE
+from stock_analysis.report_evidence import report_template
 from stock_analysis.services import MarketService
 from stock_analysis.storage import MarketStorage
 from stock_analysis import workflow
@@ -90,7 +90,7 @@ class StageFiveTests(unittest.TestCase):
             "review": {"facts": ["core.close"], "calculations": [], "assumptions": [], "judgments": []},
             "tracking": {"conclusion": "隔离样本核验", "risk": "样本窗口有限", "observation": "检查下一有效日"},
         }
-        template = TEMPLATE.read_text(encoding="utf-8").split("## 报告基本信息", 1)[1]
+        template = report_template().split("## 报告基本信息", 1)[1]
         text = "## 报告基本信息" + re.sub(r"\[[^\]\n]*\]", "N/A（隔离样本未提供）", template)
         fields = {
             "股票名称": "合成样本", "股票代码": self.symbol, "所属交易所": "深圳证券交易所",

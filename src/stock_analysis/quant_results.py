@@ -6,6 +6,25 @@ from dataclasses import asdict
 from .evidence import encode_evidence
 from .models import stock_code
 from .price_levels import PARAMETERS, VERSION as LEVEL_VERSION, calculate_levels
+from .pivot_points import METRIC as PIVOT_METRIC, VERSION as PIVOT_VERSION, calculate_pivots
+
+
+def pivot_basis(payload):
+    bar = payload.get("target_daily") or {}
+    return {"value": None, "basis": "Traditional Pivot Points：同日不复权最高价、最低价、收盘价",
+            "inputs": [{key: bar.get(key) for key in ("trade_date", "adjust", "high", "low", "close",
+                                                     "observation_raw_id", "data_version")}],
+            "window": {"sessions": 1}, "version": PIVOT_VERSION, "price_adjustment": "none",
+            "start": payload["end"], "end": payload["end"]}
+
+
+def research_pivots(storage, payload):
+    key = _result_key(payload, "daily", PIVOT_METRIC, pivot_basis(payload))
+    with storage.connect_read_only() as con:
+        stored = _read_result(con, key)
+    if stored and stored[0]:
+        return json.loads(stored[0])
+    return calculate_pivots(payload.get("target_daily"), payload["end"])
 
 
 def price_level_basis(payload, *, parameters=PARAMETERS):
@@ -42,7 +61,7 @@ def _basis(fact):
 
 def _result_key(payload, period, metric, fact):
     identity = {"inputs": fact.get("inputs", []), "basis": _basis(fact)}
-    if metric != "price_levels.structure":
+    if metric not in ("price_levels.structure", PIVOT_METRIC):
         identity.update(value=fact["value"], reason=fact.get("reason"))
     return (payload["security"]["symbol"], payload["source"], payload["end"], period, metric,
             encode_evidence(fact.get("window"))[1], fact.get("price_adjustment") or "none",
@@ -57,8 +76,10 @@ def _read_result(con, key):
     """, key).fetchone()
 
 
-def technical_series_cache(storage, symbol, source, period, bars, parameters, version, calculate):
-    count = 2 if period == "daily" else 12
+def technical_series_cache(storage, symbol, source, period, bars, parameters, version, calculate, *, weekly_count=12):
+    count = 2 if period == "daily" else weekly_count
+    if period == "weekly" and count != 12:
+        parameters = {**parameters, "retained_rows": count}
     inputs = [{key: row.get(key) for key in ("trade_date", "first_trade_date", "open", "high", "low",
                "close", "volume", "turnover", "data_version")} for row in bars]
     fingerprint = encode_evidence(inputs)[0]
@@ -104,6 +125,12 @@ def persist_results(storage, payload):
         rows.append(("daily", "price_levels.structure", {
             **price_level_basis(payload), "window": levels["parameters"], "value": levels,
         }))
+    pivots = payload.get("traditional_pivots")
+    if pivots:
+        rows.append(("daily", PIVOT_METRIC, {
+            **pivot_basis(payload), "value": pivots if not pivots.get("reason") else None,
+            "reason": pivots.get("reason"),
+        }))
     verification = payload.get("historical_verification")
     if verification:
         rows.append(("daily", "history.plan_verification", {
@@ -133,6 +160,8 @@ def persist_results(storage, payload):
             stored, = _read_result(con, key)
             if metric == "price_levels.structure":
                 payload["price_levels"] = json.loads(stored)
+            elif metric == PIVOT_METRIC and stored is not None:
+                payload["traditional_pivots"] = json.loads(stored)
             elif stored is not None:
                 fact["value"] = json.loads(stored)
 

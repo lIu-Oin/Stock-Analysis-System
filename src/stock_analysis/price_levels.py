@@ -19,9 +19,36 @@ class LevelParameters:
     reversal_atr: float = 0.75
     far_distance_atr: float = 2.0
 
+    @property
+    def weekly_window(self):
+        return max(12, 2 * self.pivot_radius + 1)
+
 
 PARAMETERS = LevelParameters()
-VERSION = "1.3.1"
+VERSION = "1.3.3"
+
+
+def scenario_facts(levels, close):
+    """Build the report's deterministic section 10.2 fields."""
+    def edge(label, index):
+        level = levels.get(label)
+        return level["range"][index] if level else None
+
+    def span(low, high):
+        return [low, high] if low is not None and high is not None and low <= high else None
+
+    support, resistance = edge("S1", 0), edge("R1", 1)
+    upper = span(edge("R1", 0), resistance)
+    lower = span(support, edge("S1", 1))
+    return {
+        "明日参考运行区间": (span(support, resistance), "CNY"),
+        "强势观察区间": (span(resistance, edge("R2", 0)), "CNY"),
+        "弱势观察区间": (span(edge("S2", 1), support), "CNY"),
+        "多空转换参考位置": (resistance, "CNY"),
+        "趋势失效位置": (support, "CNY"),
+        "潜在上行空间": ([(edge / close - 1) * 100 for edge in upper] if upper and close > 0 else None, "%"),
+        "潜在下行风险": ([(edge / close - 1) * 100 for edge in lower] if lower and close > 0 else None, "%"),
+    }
 
 
 def _zone_evidence(sample, first_date, bounds, side, ratio, width, limit):
@@ -109,9 +136,9 @@ def calculate_levels(rows, target, indicators, *, parameters=PARAMETERS, price_f
             neighbors = sample[index - radius:index + radius + 1]
             if row[field] == select(bar[field] for bar in neighbors):
                 add(row, field, "日线波段")
-        weeks = indicators["weekly"]["rows"][-12:]
+        weeks = indicators["weekly"]["rows"][-parameters.weekly_window:]
         if weeks:
-            add(select(weeks, key=lambda row: row[field]), field, "近周线极值", "weekly")
+            add(select(weeks[-12:], key=lambda row: row[field]), field, "近周线极值", "weekly")
         for index in range(radius, len(weeks) - radius):
             if weeks[index][field] == select(bar[field] for bar in weeks[index-radius:index+radius+1]):
                 add(weeks[index], field, "周线波段", "weekly")
@@ -253,4 +280,5 @@ def calculate_levels(rows, target, indicators, *, parameters=PARAMETERS, price_f
         for number, cluster in enumerate(ranked[:3], 1):
             result["levels"][f"{side}{number}"] = cluster
     result["missing"] = {label: "有效价格结构不足" for label in labels if result["levels"][label] is None}
+    result["scenario_facts"] = scenario_facts(result["levels"], close)
     return result

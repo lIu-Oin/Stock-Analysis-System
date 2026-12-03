@@ -15,6 +15,16 @@ def _table_headers(text):
     return [tuple(cell.strip() for cell in row.strip("|").split("|")) for row in TABLES.findall(text)]
 
 
+def report_template(*, traditional_pivots=False):
+    template = TEMPLATE.read_text(encoding="utf-8")
+    if traditional_pivots:
+        return template
+    return (template.replace("测算依据 | 涨跌停可达性", "测算依据 | 参考强度")
+            .replace("| P 枢轴点 | [ ] | [ ] | [ ] | [ ] |\n", "")
+            .replace("| C 实际收盘价 |", "| P 当前收盘价 |")
+            .replace("| 综合观察区间 | [ ] | [ ] |\n", ""))
+
+
 def report_data_cutoff(day):
     return release_cutoff(day).strftime("%Y-%m-%d %H:%M")
 
@@ -28,7 +38,7 @@ def freeze_report(storage, research, markdown, *, plan_version=None):
         plan = storage.read_evidence("stock_plan", *key, plan_version)
         if plan is None or plan["payload"]["input_version"] != inputs["data_version"]:
             raise DataError("预案版本与报告输入版本不一致")
-    template = TEMPLATE.read_text(encoding="utf-8")
+    template = report_template()
     if HEADINGS.findall(markdown) != HEADINGS.findall(template):
         raise DataError("报告章节名称、层级或顺序与 V3.0 模版不一致")
     if _table_headers(markdown) != _table_headers(template):

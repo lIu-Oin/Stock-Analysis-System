@@ -13,7 +13,7 @@ from .price_levels import PARAMETERS, LevelParameters
 MODES = ("offline", "auto", "refresh")
 PRICE_LEVEL_RANGES = {
     "lookback": (int, 20, 250),
-    "pivot_radius": (int, 1, 10),
+    "pivot_radius": (int, 1, 20),
     "cluster_atr": (float, 0.05, 2.0),
     "breakout_atr": (float, 0.0, 3.0),
     "recent_days": (int, 1, 120),
