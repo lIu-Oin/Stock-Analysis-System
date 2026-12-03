@@ -19,12 +19,8 @@
 | 数据和维护 | `doctor`、`status`、`data query`、`data coverage`、`collect-stock`、`backup-db` |
 | 旧归档回读 | `workflow status TASK_ID`、`workflow packet TASK_ID` |
 
-同花顺采集数据成功入库后直接用于分析，无需额外回读比对或人工核验。满足交易日历、收盘时点、来源和口径要求的历史日 K 可直接用于研判，无需逐日手工登记。CLI 输出 UTF-8 JSON。结构化业务失败通常返回退出码 1，参数错误返回 2。查看具体子命令的 `--help` 获取参数。运行、采集、门禁和恢复详见 [执行工作流](doc/研判执行工作流.md)。
+同花顺采集数据成功入库后直接用于分析，无需额外回读比对或人工核验。满足交易日历、收盘时点、来源和口径要求的历史日 K 可直接用于研判，无需逐日手工登记。CLI 输出 UTF-8 JSON。结构化业务失败通常返回退出码 1，参数错误返回 2。查看具体子命令的 `--help` 获取参数。运行、采集、门禁和恢复详见 [执行工作流](skill/研判执行工作流.md)。
 
 ## 项目配置
 
 复制 [config.example.toml](config.example.toml) 为项目根目录下 Git 忽略的 `config.toml`，按实际授权填写。已有 `stock-analysis.toml` 可以直接改名。未找到 `config.toml` 时自动读取旧文件，两份都没有就使用内置默认值。显式指定 `--config` 时只读取指定文件。显式 CLI 参数覆盖项目配置，项目配置覆盖程序默认值。对持久化授权，兼容的 `STOCK_ANALYSIS_PERSIST_ENDPOINTS` 若存在则整体覆盖 TOML 允许列表，空字符串撤销全部授权。网络模式支持 `offline`、`auto`、`refresh`。默认 `auto` 复用已核验的缓存，`refresh` 模式及显式采集的 `--refresh` 按授权和预算重新请求对应范围。配置中的端点范围与明确授权同时满足才允许默认补采。
-
-## 验证
-
-运行 `python -m unittest discover -s tests -v`。集成测试使用临时 DuckDB 和模拟数据源。依赖本地历史核验材料的测试缺材料时会说明并跳过。

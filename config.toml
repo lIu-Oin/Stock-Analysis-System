@@ -51,7 +51,7 @@ reuse_news = true  # 优先复用可用新闻缓存
 
 # 报告归档
 [archive]
-private_root = "data/private_reports/个股"  # 私有报告路径，须位于 data 下
+private_root = "data/个股档案"  # 报告存放路径，须位于 data 下
 
 # 外部调度（兼容配置）
 [schedule]

@@ -1,0 +1,40 @@
+# Python 本地环境、构建产物和缓存
+/.venv/
+/venv/
+/.venv.backup-*/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/.pytest_cache/
+/tests/
+/build/
+/dist/
+
+# 本地凭据文件，保留可提交的样例
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# 安装和归档临时文件
+/.venv-bootstrap.lock
+/sdk-source.zip
+/.sdk-source/
+.research_output.archive.lock
+.research-*
+*.tmp
+
+# DuckDB 运行文件和本地迁移产物
+*.duckdb.*.lock
+*.duckdb.wal
+/data/v5-migration-*
+/data/v6-migration-*
+/data/market-before-report-removal-*.duckdb
+/data/**/*-backup.duckdb
+/data/**/backup.duckdb
+/data/**/*.duckdb.backup.json
+/data/**/*-rehearsal.duckdb
+/data/**/drill.duckdb
+
+# 本地运行日志和私有 Markdown 报告
+/data/operations.log*

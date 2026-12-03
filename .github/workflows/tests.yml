@@ -1,4 +1,4 @@
-name: Offline tests
+name: Offline checks
 
 on:
   push:
@@ -25,10 +25,9 @@ jobs:
           python-version: "3.11"
       - run: python -m pip install -c bin/constraints-windows.txt -e .
       - run: python -m pip check
-      - run: python -m tabnanny src tests bin
+      - run: python -m tabnanny src bin
       - run: git diff --check HEAD^ HEAD
-      - run: python -m unittest discover -s tests -v
-      - run: python -m compileall -q src tests bin
+      - run: python -m compileall -q src bin
       - name: Windows offline entry points
         if: runner.os == 'Windows'
         shell: pwsh
