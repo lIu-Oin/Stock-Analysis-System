@@ -1,0 +1,933 @@
+{
+  "baseline": "a5bef53",
+  "scope": "按业务规则组记录原规范位置。行号为基线文件，owner 为当前维护位置。程序化状态仅指可检验部分。",
+  "rules": [
+    {
+      "id": "A01",
+      "rule": "文件修改交付按文件和行号说明",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "3"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "AGENTS.md",
+      "before": "人工或未程序化",
+      "after": "人工或未程序化",
+      "action": "保留"
+    },
+    {
+      "id": "A02",
+      "rule": "Agent、Python 与 DuckDB 的职责",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "5"
+      },
+      "duplicate": [
+        "skill/研判执行原则 V3.0.md:11-17"
+      ],
+      "conflict": null,
+      "owner": "AGENTS.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "合并职责入口"
+    },
+    {
+      "id": "A03",
+      "rule": "CLI 入口与既有业务授权边界",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "7"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:3"
+      ],
+      "conflict": null,
+      "owner": "AGENTS.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "拆分启动命令到工作流"
+    },
+    {
+      "id": "A04",
+      "rule": "裸 A 股名称或代码的触发、消歧与用户范围",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "11"
+      },
+      "duplicate": [
+        "skill/个股研判体系 V3.0.md:21-25",
+        "skill/研判执行原则 V3.0.md:80-87"
+      ],
+      "conflict": null,
+      "owner": "AGENTS.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留路由，行情时点引用执行原则"
+    },
+    {
+      "id": "A05",
+      "rule": "按任务加载规范，适用模版及正式完成条件",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "13"
+      },
+      "duplicate": [
+        "skill/个股研判体系 V3.0.md:23",
+        "skill/研判执行原则 V3.0.md:86"
+      ],
+      "conflict": null,
+      "owner": "AGENTS.md",
+      "before": "人工或未程序化",
+      "after": "部分实现",
+      "action": "按阶段路由"
+    },
+    {
+      "id": "A06",
+      "rule": "官方接口原值和已核验输入的计算结果",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "17"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:5",
+        "skill/研判执行原则 V3.0.md:163-170"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留业务规则，移出入口"
+    },
+    {
+      "id": "A07",
+      "rule": "网页白名单、搜索、核验、披露及冲突",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "19"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:7-33",
+        "skill/研判执行原则 V3.0.md:109-123"
+      ],
+      "conflict": null,
+      "owner": "src/stock_analysis/report_rules.toml",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "配置化，人工确认网页原文"
+    },
+    {
+      "id": "A08",
+      "rule": "内存临时包、CLI 和建库迁移边界",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "21"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:43",
+        "skill/研判执行工作流.md:50"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "合并"
+    },
+    {
+      "id": "A09",
+      "rule": "质量分级、两日行情原值及板块数据包",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "22"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:35-36",
+        "skill/研判执行工作流.md:52-66",
+        "skill/研判执行工作流.md:94"
+      ],
+      "conflict": "旧工作流第54行只写缺值时查，第94行明确每次查。保留逐次查和同花顺优先取值。",
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "合并后加入取证覆盖"
+    },
+    {
+      "id": "A10",
+      "rule": "网页资金流核验并重新读取数据包",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "23"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:68-73",
+        "skill/个股研判体系 V3.0.md:166"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "合并"
+    },
+    {
+      "id": "A11",
+      "rule": "章节级取证覆盖和首个查询失败后补采",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "24"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "src/stock_analysis/report_rules.toml",
+      "before": "人工或未程序化",
+      "after": "部分实现",
+      "action": "字段级待办及查询预算"
+    },
+    {
+      "id": "A12",
+      "rule": "板块归属、日K、成分、资金分档与公告原文",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "25"
+      },
+      "duplicate": [
+        "skill/个股研判体系 V3.0.md:145-185",
+        "skill/个股研判体系 V3.0.md:234-251"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "人工或未程序化",
+      "after": "部分实现",
+      "action": "迁移，部分结构化"
+    },
+    {
+      "id": "A13",
+      "rule": "缺项说明、已获证据不得当作缺项",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "26"
+      },
+      "duplicate": [
+        "skill/研判执行原则 V3.0.md:280-299"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移并程序门禁"
+    },
+    {
+      "id": "A14",
+      "rule": "历史报告占位、事实分类、枢轴点与价位追溯",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "27"
+      },
+      "duplicate": [
+        "skill/研判输出模版 V3.0.md:291-297",
+        "skill/研判执行工作流.md:75-86",
+        "skill/研判执行原则 V3.0.md:305-310"
+      ],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "分属模板、原则和量化工作流"
+    },
+    {
+      "id": "A15",
+      "rule": "Windows Markdown 的 PowerShell 写入与失败处理",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "28-29"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:44"
+      ],
+      "conflict": null,
+      "owner": "AGENTS.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "写盘约束与工作流错误处理分属"
+    },
+    {
+      "id": "A16",
+      "rule": "逐章完整性和缺项二次核对",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "30"
+      },
+      "duplicate": [
+        "skill/个股研判体系 V3.0.md:293-297"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移，保持人工语义复核"
+    },
+    {
+      "id": "A17",
+      "rule": "历史价格结构证据、平台及缺口核对",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "31"
+      },
+      "duplicate": [
+        "skill/个股研判体系 V3.0.md:125-143",
+        "skill/研判输出模版 V3.0.md:109-123"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "人工或未程序化",
+      "after": "人工或未程序化",
+      "action": "迁移到成稿复核"
+    },
+    {
+      "id": "A18",
+      "rule": "校验并复核同一数据包",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "32"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:47"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "已实现",
+      "action": "绑定数据、草稿、规则及取证记录"
+    },
+    {
+      "id": "A19",
+      "rule": "归档完成、同日修订、清理与历史回读",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "33"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:48-50",
+        "skill/研判执行原则 V3.0.md:330-343"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "合并，补充复核标识"
+    },
+    {
+      "id": "A20",
+      "rule": "单独取数与失败降级",
+      "origin": {
+        "file": "AGENTS.md",
+        "lines": "35"
+      },
+      "duplicate": [
+        "skill/研判执行原则 V3.0.md:115-123",
+        "skill/研判执行工作流.md:50"
+      ],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "合并"
+    },
+    {
+      "id": "P01",
+      "rule": "应用能力、主数据源及不得默认能力",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "9-66"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P02",
+      "rule": "报告类型与时点、分析边界",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "69-87"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P03",
+      "rule": "DuckDB 增量同步、网页外部核验和失败策略",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "91-123"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P04",
+      "rule": "有效交易日、行情时效、复权和单位",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "127-144"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P05",
+      "rule": "核心行情完整性与同源一致性",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "148-170"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P06",
+      "rule": "指数平滑、参数、复权与样本",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "174-220"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P07",
+      "rule": "量价、资金与板块分析方法及纪律",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "224-248"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P08",
+      "rule": "新闻、公告与财务的来源及披露时间",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "252-261"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P09",
+      "rule": "支撑压力、情景和风险纪律",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "265-276"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P10",
+      "rule": "SSS/A/B/D 评级及缺项、降级和允许范围",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "280-299"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P11",
+      "rule": "报告事实与推断区分、时间、数据溯源",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "303-315"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P12",
+      "rule": "历史记录、归档命名、修订、档案更新",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "319-343"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P13",
+      "rule": "全局禁止事项",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "347-362"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "P14",
+      "rule": "执行标准和数据可追溯性",
+      "origin": {
+        "file": "skill/研判执行原则 V3.0.md",
+        "lines": "366-381"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行原则 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留 V3.0 业务表述；全局入口引用"
+    },
+    {
+      "id": "M01",
+      "rule": "单股盘后分析目标、触发与专项边界",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "9-34"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M02",
+      "rule": "核心、常规、条件性数据及历史窗口",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "38-94"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M03",
+      "rule": "量价与日线价格结构分析",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "98-143"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M04",
+      "rule": "行业、概念与板块比较",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "145-160"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M05",
+      "rule": "五个窗口的资金行为、反证及推断限制",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "162-185"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M06",
+      "rule": "技术趋势和多指标解释",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "187-232"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M07",
+      "rule": "公告、新闻、风险以及原文区分",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "234-251"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M08",
+      "rule": "历史预案验证边界",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "253-260"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M09",
+      "rule": "支撑压力和条件化交易情景",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "262-289"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "M10",
+      "rule": "章节证据、复核及交付",
+      "origin": {
+        "file": "skill/个股研判体系 V3.0.md",
+        "lines": "293-297"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/个股研判体系 V3.0.md",
+      "before": "人工或未程序化",
+      "after": "人工或未程序化",
+      "action": "保留分析体系"
+    },
+    {
+      "id": "T00",
+      "rule": "基本信息与标题",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "1-21"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T01",
+      "rule": "当日行情、量价与历史价格结构",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "22-128"
+      },
+      "duplicate": [
+        "skill/研判执行工作流.md:92-93"
+      ],
+      "conflict": "第1.3节模板以空格分隔，旧工作流要求换行。新校验兼容两种。",
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T02",
+      "rule": "板块和概念归属与联动",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "129-145"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T03",
+      "rule": "资金流分档、周期和解释",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "146-200"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T04",
+      "rule": "EXPMA、其他指标、趋势",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "201-263"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T05",
+      "rule": "消息面、公告和风险",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "264-290"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T06",
+      "rule": "有无历史报告时各分支的格式",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "291-339"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "T07",
+      "rule": "价位、区间、情景与观察清单",
+      "origin": {
+        "file": "skill/研判输出模版 V3.0.md",
+        "lines": "340-449"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判输出模版 V3.0.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "保留原模版，增强确定性校验"
+    },
+    {
+      "id": "W01",
+      "rule": "入口、同花顺与网页取证流程",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "3-11"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W02",
+      "rule": "19 个网页入口和发布方归属",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "13-33"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "src/stock_analysis/report_rules.toml",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W03",
+      "rule": "等级、时间单位、历史窗口",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "35-41"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W04",
+      "rule": "分析、报告校验、归档与回读",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "43-50"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "已实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W05",
+      "rule": "行情、财务、估值、板块和公告原值",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "52-66"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W06",
+      "rule": "统一核验、资金流与同源统计",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "68-73"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W07",
+      "rule": "量化查询、枢轴点和价位依据",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "75-86"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "已实现",
+      "after": "已实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W08",
+      "rule": "批量数据及报告辅助字段",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "88-93"
+      },
+      "duplicate": [],
+      "conflict": null,
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移、合并或程序化"
+    },
+    {
+      "id": "W09",
+      "rule": "基准日和上一交易日逐次核对",
+      "origin": {
+        "file": "skill/研判执行工作流.md",
+        "lines": "94"
+      },
+      "duplicate": [
+        "AGENTS.md:22",
+        "skill/研判执行工作流.md:54"
+      ],
+      "conflict": "采用明确的逐次查询要求，仍优先使用合格的同花顺原值。",
+      "owner": "skill/研判执行工作流.md",
+      "before": "部分实现",
+      "after": "部分实现",
+      "action": "迁移、合并或程序化"
+    }
+  ],
+  "open_items": [
+    {
+      "rule": "P03/P08/W02",
+      "detail": "执行原则第256行提及上市公司官方披露。实际网页准入仍受当前白名单及 raw_report 官方类别校验限制，配置未扩大授权。"
+    },
+    {
+      "rule": "P04/M02/W03",
+      "detail": "250交易日是可用样本建议，默认5年是采集上限。旧样本与逐日有效覆盖仍分别披露。"
+    },
+    {
+      "rule": "P10/M03-M10/T01-T07",
+      "detail": "分析体系及输出模版保留的表述与执行原则仍有重叠。保持 V3.0 文本摘要及历史冻结任务兼容，暂未迁移。"
+    },
+    {
+      "rule": "A11-A13",
+      "detail": "上市公司公告原文核查及网页失败记录需人工确认；程序校验记录结构和授权出处。"
+    }
+  ]
+}

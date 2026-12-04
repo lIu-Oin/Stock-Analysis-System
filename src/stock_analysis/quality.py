@@ -4,11 +4,12 @@ from calendar import isleap
 from datetime import date, datetime, time, timedelta, timezone
 
 from .models import MARKET_TZ, DataError, validate_window
+from .rules import REPORT_RULES
 
 
-GRADE_SCHEME = "SSS/A/B/D"
-FORMAL_GRADES = frozenset({"SSS", "A", "B"})
-TRADE_PLAN_GRADES = frozenset({"SSS", "A"})
+GRADE_SCHEME = REPORT_RULES["quality"]["scheme"]
+FORMAL_GRADES = frozenset(REPORT_RULES["quality"]["formal_grades"])
+TRADE_PLAN_GRADES = frozenset(REPORT_RULES["quality"]["trade_plan_grades"])
 
 
 def effective_report_grade(grade, scheme=None):

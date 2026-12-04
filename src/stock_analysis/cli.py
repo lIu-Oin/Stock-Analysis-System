@@ -22,7 +22,7 @@ from .archive import REPO
 from .batch import collect_watchlist, plan_batch
 from .operational_log import configure as configure_operation_log
 from .operations import backup_database, health_details, restore_drill, space_status
-from .packet_report import process_report
+from .packet_report import process_report, report_readiness
 from .raw_report import verify_report_raw
 from .web_moneyflow import verify_moneyflow
 from .repository import inspect_data
@@ -69,8 +69,10 @@ def _parser():
     automatic.add_argument("--packet-out", type=Path, help="保存 UTF-8 临时 JSON 到新文件")
     report = commands.add_parser("report", help="使用同一数据包校验并可选归档 V3.0 报告")
     report.add_argument("--packet", required=True, help="传 - 从标准输入读取 analyze 的 UTF-8 JSON，也支持已有文件")
-    report.add_argument("--markdown", required=True)
+    report.add_argument("--markdown", help="报告草稿路径，省略时只检查取证覆盖")
     report.add_argument("--archive", action="store_true", help="校验通过后归入私有目录")
+    report.add_argument("--checks", help="本次数据包的 JSON 取证记录文件")
+    report.add_argument("--reviewed", help="完成校验所列人工复核后提供其复核标识")
     report.add_argument("--revision", help="同日修订原因")
     flow = commands.add_parser("verify-moneyflow", help="核对白名单网页的盘后资金流原值，核验通过后可入库")
     flow.add_argument("--evidence", required=True, help="证据 JSON 文件或 -（标准输入）")
@@ -273,10 +275,18 @@ def main(argv=None):
         elif args.command == "report":
             if args.packet == "-" and hasattr(sys.stdin, "reconfigure"):
                 sys.stdin.reconfigure(encoding="utf-8")
-            result = process_report(_read_json(args.packet, stdin=sys.stdin), _read_text(args.markdown), now=service.clock(),
-                                    archive_root=REPO / settings.private_archive_root if args.archive else None,
-                                    revision=args.revision)
-            exit_code = int(not result.get("valid") and result.get("state") != "COMPLETE")
+            packet = _read_json(args.packet, stdin=sys.stdin)
+            checks = _read_json(args.checks) if args.checks else None
+            if args.markdown is None:
+                if args.archive or args.reviewed or args.revision:
+                    raise DataError("归档、修订和复核确认需要 --markdown")
+                result = report_readiness(packet, checks)
+                exit_code = int(not result["ready_for_report"])
+            else:
+                result = process_report(packet, _read_text(args.markdown), now=service.clock(),
+                                        archive_root=REPO / settings.private_archive_root if args.archive else None,
+                                        revision=args.revision, checks=checks, reviewed=args.reviewed)
+                exit_code = int(not result.get("valid") and result.get("state") != "COMPLETE")
         elif args.command == "verify-moneyflow":
             if args.evidence == "-" and hasattr(sys.stdin, "reconfigure"):
                 sys.stdin.reconfigure(encoding="utf-8")

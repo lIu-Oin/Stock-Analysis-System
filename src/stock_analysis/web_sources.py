@@ -3,30 +3,16 @@
 import re
 from urllib.parse import urlsplit
 
-# Separate entries belonging to one publisher share the same identity.
-MARKET_SOURCES = {
-    "eastmoney": ("东方财富", ("eastmoney.com", "www.eastmoney.com", "data.eastmoney.com")),
-    "10jqka": ("同花顺", ("10jqka.com.cn", "www.10jqka.com.cn", "data.10jqka.com.cn",
-                      "iwencai.com", "www.iwencai.com")),
-    "sina": ("新浪财经", ("finance.sina.com.cn",)),
-    "xueqiu": ("雪球", ("xueqiu.com",)),
-    "tencent": ("腾讯自选股", ("gu.qq.com",)),
-    "stockstar": ("证券之星", ("stockstar.com", "www.stockstar.com", "quote.stockstar.com")),
-    "jrj": ("金融界", ("stock.jrj.com.cn",)),
-    "csindex": ("中证指数", ("csindex.com.cn", "www.csindex.com.cn")),
-    "dpyi": ("点易财经", ("dpyi.com", "www.dpyi.com")),
-    "yyqyx": ("大波浪数据", ("yyqyx.com", "www.yyqyx.com")),
-}
-OFFICIAL_SOURCES = {
-    "cninfo": ("巨潮资讯", ("cninfo.com.cn", "www.cninfo.com.cn")),
-    "sse": ("上海证券交易所", ("sse.com.cn", "www.sse.com.cn")),
-    "szse": ("深圳证券交易所", ("szse.cn", "www.szse.cn")),
-}
-# These exact upload locations serve official disclosures for listed sites.
-DISCLOSURE_FILES = {
-    "static.cninfo.com.cn": ("cninfo", ("/finalpage/",)),
-    "disc.static.szse.cn": ("szse", ("/disc/", "/download/disc/")),
-}
+from .rules import REPORT_RULES
+
+_SOURCE_RULES = REPORT_RULES["sources"]
+SOURCE_ENTRIES = tuple(_SOURCE_RULES["entries"])
+MARKET_SOURCES = {key: (item["name"], tuple(item["hosts"]))
+                  for key, item in _SOURCE_RULES["market"].items()}
+OFFICIAL_SOURCES = {key: (item["name"], tuple(item["hosts"]))
+                    for key, item in _SOURCE_RULES["official"].items()}
+DISCLOSURE_FILES = {host: (item["publisher"], tuple(item["paths"]))
+                    for host, item in _SOURCE_RULES["disclosure"].items()}
 _HOSTS = {host: publisher for sources in (OFFICIAL_SOURCES, MARKET_SOURCES)
           for publisher, (_, hosts) in sources.items() for host in hosts}
 WEB_URL = re.compile(r"https?://[^\s\[\]()<>{}|\"'，。；、]+", re.I)

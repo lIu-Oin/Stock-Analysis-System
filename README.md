@@ -14,7 +14,7 @@
 |---|---|
 | Agent 识别证券 | `resolve <名称或代码>` |
 | 当前盘后研判 | `analyze <名称或代码>`，输出临时研判数据包 |
-| 校验与私有归档 | 将内存中的 JSON 传入 `report --packet - --markdown <Markdown> [--archive]` |
+| 取证、校验与私有归档 | 按[执行工作流](<skill/研判执行工作流.md>)检查取证覆盖、校验报告，并在复核后归档 |
 | 查询量化结果 | `quant-results <代码> <日期> [--metric <字段>]` |
 | 数据和维护 | `doctor`、`status`、`data query`、`data coverage`、`collect-stock`、`backup-db` |
 | 旧归档回读 | `workflow status TASK_ID`、`workflow packet TASK_ID` |
@@ -23,4 +23,4 @@
 
 ## 项目配置
 
-复制 [config.example.toml](config.example.toml) 为项目根目录下 Git 忽略的 `config.toml`，按实际授权填写。已有 `stock-analysis.toml` 可以直接改名。未找到 `config.toml` 时自动读取旧文件，两份都没有就使用内置默认值。显式指定 `--config` 时只读取指定文件。显式 CLI 参数覆盖项目配置，项目配置覆盖程序默认值。对持久化授权，兼容的 `STOCK_ANALYSIS_PERSIST_ENDPOINTS` 若存在则整体覆盖 TOML 允许列表，空字符串撤销全部授权。网络模式支持 `offline`、`auto`、`refresh`。默认 `auto` 复用已核验的缓存，`refresh` 模式及显式采集的 `--refresh` 按授权和预算重新请求对应范围。配置中的端点范围与明确授权同时满足才允许默认补采。
+通过项目根目录的 [config.toml](config.toml) 设置运行参数，并按实际授权填写采集端点。未找到 `config.toml` 时自动读取旧文件，两份都没有就使用内置默认值。显式指定 `--config` 时只读取指定文件。显式 CLI 参数覆盖项目配置，项目配置覆盖程序默认值。对持久化授权，兼容的 `STOCK_ANALYSIS_PERSIST_ENDPOINTS` 若存在则整体覆盖 TOML 允许列表，空字符串撤销全部授权。网络模式支持 `offline`、`auto`、`refresh`。默认 `auto` 复用已核验的缓存，`refresh` 模式及显式采集的 `--refresh` 按授权和预算重新请求对应范围。配置中的端点范围与明确授权同时满足才允许默认补采。

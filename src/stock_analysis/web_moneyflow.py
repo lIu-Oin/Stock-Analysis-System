@@ -9,9 +9,11 @@ from .analysis_metrics import fact, module
 from .evidence import encode_evidence
 from .models import DataError, MARKET_TZ, iso_date, stock_code
 from .quality import release_cutoff
+from .rules import REPORT_RULES
 from .web_sources import MARKET_SOURCES, unlisted_urls, website_publisher
 
-BANDS = ("super_large", "large", "medium", "small")
+BANDS = tuple(REPORT_RULES["fields"]["moneyflow_bands"])
+FLOW_WINDOWS = tuple(REPORT_RULES["fields"]["moneyflow_windows"])
 UNITS = {"元": 1, "万元": 10000, "亿元": 100000000}
 METRIC = "moneyflow.web_verified"
 
@@ -164,7 +166,7 @@ def stored_moneyflow(storage, symbol, end, expected_dates, cutoff):
             daily[day] = {"methodology": basis, "net_yuan": values, "observations": observations}
     facts = {}
     target = daily.get(end)
-    for count in (1, 3, 5, 10, 20):
+    for count in FLOW_WINDOWS:
         window = dates[-count:]
         values = [daily[day] for day in window if day in daily]
         if len(values) != count or not target or any(

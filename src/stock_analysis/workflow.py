@@ -15,10 +15,14 @@ from .migrations import schema_version
 from .models import MARKET_TZ, DataError, stock_code, validate_window
 from .plans import freeze_plan, verify_plan_touches
 from .queries import _index_code
+from .report_readiness import evidence_readiness, report_review_token
 from .report_validation import validate_report
+from .rules import REPORT_RULES, RULES_FINGERPRINT
 from .research import prepare_research
 
 WORKFLOW_VERSION = 1
+RULES_VERSION = REPORT_RULES["version"]
+TRANSITIONS = REPORT_RULES["workflow"]["transitions"]
 PRIVATE_ARCHIVE_ROOT = REPO / "data/private_reports/个股"
 MAX_CORRECTIONS = 3
 ALLOWED_TYPES = {"stock_research", "stock_plan", "stock_report", "stock_plan_verification", "stock_plan_evaluation"}
@@ -69,7 +73,9 @@ def _transition(storage, task_id, state, *, details=None, increment=False,
                 error=None, input_version=None, data_date=None, report_version=None):
     _, content = encode_evidence(details or {})
     with storage.connect() as con, storage.transaction(con):
-        _get(storage, con, task_id)
+        task = _get(storage, con, task_id)
+        if state not in TRANSITIONS.get(task["state"], ()):
+            raise DataError(f"工作流不允许从 {task['state']} 进入 {state}")
         con.execute("""
             UPDATE research_workflow_tasks
             SET state = ?, attempts = attempts + ?, updated_at = now(), last_error = ?,
@@ -132,7 +138,8 @@ def start(service, symbol, first, end, as_of, *, history_root, revision=None, ta
     definition = {"schema_version": WORKFLOW_VERSION, "symbol": symbol, "source": service.source,
                   "type": task_type, "mode": service.mode, "policy_version": "3.0", "template_version": "3.0",
                   "start": first, "end": end, "as_of": as_of, "history_root": str(Path(history_root).absolute()),
-                  "revision_reason": revision, "normative_refs": protocol_refs()}
+                  "revision_reason": revision, "normative_refs": protocol_refs(),
+                  "report_rules_version": RULES_VERSION, "report_rules_fingerprint": RULES_FINGERPRINT}
     if sector and benchmark:
         definition.update(sector=sector, benchmark=benchmark)
     if concept:
@@ -222,6 +229,8 @@ def packet(storage, task_id):
               "normative_refs": task["definition"]["normative_refs"]}
     if "collection" in task["definition"]:
         common["collection"] = task["definition"]["collection"]
+    if task["definition"].get("report_rules_version") is not None:
+        common["execution"] = evidence_readiness(payload, record["data_version"])
     if record["quality_status"] == "D":
         return {**common, "security": payload["security"], "market_phase": payload["market_phase"],
                 "source_refs": [], "missing_fields": payload["data_quality"]["missing_modules"]}
@@ -264,9 +273,23 @@ def validate(storage, task_id, markdown, manifest, *, now, plan_version=None):
         plan = evidence(storage, task_id, "stock_plan", version=plan_version) if plan_version else None
     except DataError as exc:
         return {"valid": False, "data_version": inputs["data_version"], "issues": [str(exc)], "manual_review": []}
-    result = validate_report(inputs, markdown, manifest, plan=plan, now=now)
     with storage.connect_read_only() as con:
         task = _get(storage, con, task_id)
+    version = task["definition"].get("report_rules_version")
+    checks = manifest.get("evidence_checks") if version is not None and isinstance(manifest, dict) else None
+    if version is not None:
+        execution = evidence_readiness(inputs["payload"], inputs["data_version"], checks)
+        rules_changed = (version != RULES_VERSION or
+                         task["definition"].get("report_rules_fingerprint") != RULES_FINGERPRINT)
+        if rules_changed:
+            execution.update(stage="BLOCKED", ready_for_report=False)
+        if not execution["ready_for_report"]:
+            reason = "规则版本已变更，请重新冻结输入" if rules_changed else "必要取证未完成"
+            return {"valid": False, "data_version": inputs["data_version"], "execution": execution,
+                    "issues": execution["issues"] + [reason], "manual_review": []}
+    fields = {key: value for key, value in manifest.items() if key not in ("evidence_checks", "reviewed")} if (
+        version is not None and isinstance(manifest, dict)) else manifest
+    result = validate_report(inputs, markdown, fields, plan=plan, now=now)
     # Changes to agent routing do not invalidate the frozen V3.0 analysis rules.
     if not protocol_matches(task["definition"]["normative_refs"]):
         result["valid"] = False
@@ -276,6 +299,12 @@ def validate(storage, task_id, markdown, manifest, *, now, plan_version=None):
             not summary[key].strip() or len(summary[key]) > 500 for key in ("conclusion", "risk", "observation")):
         result["valid"] = False
         result["issues"].append("清单须有具体的档案结论、主要风险及后续观察")
+    if version is not None:
+        result["execution"] = execution
+        if result["valid"]:
+            result["review_token"] = report_review_token(inputs["data_version"], markdown, checks,
+                                                         context={"task_id": task_id, "manifest": fields,
+                                                                  "plan_version": plan_version})
     return {**result, "data_version": inputs["data_version"]}
 
 
@@ -301,8 +330,14 @@ def submit(storage, task_id, *, archive_root, visibility, now, markdown=None, ma
                 raise DataError("提交新报告须提供 Markdown 与 JSON 清单")
             if visibility == "project" and (not isinstance(manifest, dict) or manifest.get("public_data_reviewed") is not True):
                 raise DataError("项目归档须明确确认报告内容及授权数据可公开")
-            _transition(storage, task_id, "VALIDATE_REPORT", increment=True)
             validation = validate(storage, task_id, markdown, manifest, now=now, plan_version=plan_version)
+            if validation.get("execution") and not validation["execution"]["ready_for_report"]:
+                return {"state": validation["execution"]["stage"], "task_id": task_id,
+                        "data_version": inputs["data_version"], "validation": validation}
+            if validation.get("review_token") and manifest.get("reviewed") != validation["review_token"]:
+                return {"state": "REPORT_VALIDATED", "task_id": task_id,
+                        "data_version": inputs["data_version"], "validation": validation}
+            _transition(storage, task_id, "VALIDATE_REPORT", increment=True)
             if not validation["valid"]:
                 _transition(storage, task_id, "REPORT_REJECTED", details={"issues": validation["issues"]},
                             error="REPORT_VALIDATION")

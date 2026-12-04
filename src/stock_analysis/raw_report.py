@@ -9,11 +9,12 @@ from .analysis_metrics import fact, module
 from .models import DataError, MARKET_TZ, iso_date, stock_code
 from .quality import release_cutoff
 from .repository import daily_quality
+from .rules import REPORT_RULES
 from .web_sources import MARKET_SOURCES, OFFICIAL_SOURCES, website_publisher
 
 KIND = "report_raw_observation"
 SOURCE = "web"
-MARKET_FIELDS = {"turnover_rate": "%", "market_cap": "CNY", "float_market_cap": "CNY"}
+MARKET_FIELDS = REPORT_RULES["fields"]["market"]
 VALUATION_FIELDS = {"pe_ttm", "pe_mrq", "pb_mrq", "ps_ttm", "pcf_ttm"}
 FINANCIAL_FIELDS = {"revenue", "net_profit", "deducted_net_profit", "operating_cash_flow"}
 MARKET_ANCHORS = {"high": "high", "low": "low", "volume_shares": "volume"}

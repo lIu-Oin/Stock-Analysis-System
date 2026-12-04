@@ -23,6 +23,7 @@ from .quality import release_cutoff
 from .quant_results import persist_results
 from .repository import calendar_quality
 from .report_evidence import has_history_report, report_data_cutoff
+from .report_readiness import evidence_readiness
 from .research import build_research_inputs
 
 HISTORY_ROOT = REPO / "doc/个股"
@@ -188,8 +189,10 @@ def _run(service, query, *, fetch, analyze, unattended, settings, budget, tempor
             persist_results(storage, {**payload, "analysis_modules": {}, "price_levels": None})
         for period in ("daily", "weekly"):
             payload["indicators"][period]["rows"] = []
+        version = encode_evidence(payload)[0]
         return {"status": "BLOCKED_DATA_QUALITY" if grade == "D" else "EVIDENCE_READY",
-                "symbol": symbol, "data_version": encode_evidence(payload)[0], "packet": payload}
+                "symbol": symbol, "data_version": version, "packet": payload,
+                "execution": evidence_readiness(payload, version)}
     prior_id = _same_day_archive(storage, symbol, target, archive_root)
     task = workflow.start(service, symbol, first, target, cutoff, history_root=HISTORY_ROOT,
                           extra_history_root=archive_root,
@@ -247,6 +250,8 @@ def analyze_task(storage, task_id, *, now, analyze=None, offline=False, archive_
             archived = workflow.submit(storage, task_id, archive_root=scope["root"],
                                        visibility=scope["visibility"], now=now())
             return {**result, "status": "COMPLETE", "archive": archived}
+        if analyze is None and packet.get("execution", {}).get("pending_tasks"):
+            return {**result, "status": "EVIDENCE_VERIFYING"}
         financial = packet["modules"].get("financials", {}).get("facts", {})
         if not any(
             all(financial.get(f"{field}.{period}", {}).get("value") is not None
@@ -269,8 +274,10 @@ def analyze_task(storage, task_id, *, now, analyze=None, offline=False, archive_
             archived = workflow.submit(storage, task_id, archive_root=archive_root,
                                        visibility="private", now=now(), markdown=draft["markdown"],
                                        manifest=draft["manifest"])
-            if archived["state"] != "REPORT_REJECTED":
+            if archived["state"] == "COMPLETE":
                 return {**result, "status": "COMPLETE", "archive": archived}
+            if archived["state"] != "REPORT_REJECTED":
+                return {**result, "status": archived["state"], "validation": archived.get("validation")}
             feedback = {"issues": archived["validation"]["issues"]}
         return {**result, "status": "REPORT_REJECTED", "validation": feedback,
                 "error": "REPORT_CORRECTIONS_EXHAUSTED"}

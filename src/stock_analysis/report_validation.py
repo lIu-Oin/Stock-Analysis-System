@@ -10,6 +10,8 @@ from .report_evidence import (
 )
 from .price_levels import scenario_facts
 from .quality import FORMAL_GRADES, TRADE_PLAN_GRADES, effective_report_grade
+from .rules import REPORT_RULES
+from .web_moneyflow import BANDS, FLOW_WINDOWS
 from .web_sources import unlisted_urls
 
 CORE_CELLS = {
@@ -30,7 +32,13 @@ COMPOSITE_INDICATORS = {
     "成交量均线": ("volume_ma5", "volume_ma10", "volume_ma20"),
 }
 NA = re.compile(r"N/A\s*[（(][^()（）\n]+[）)]", re.I)
+COMPARISON_BREAK = re.compile(r"\s*<br\s*/?>\s*", re.I)
+COMPARISON_SPACE = re.compile(rf"(.+?)\s+([+-][\d,.]+\s*%|{NA.pattern})", re.I)
+COMPARISON_WINDOWS = {"上一交易日": 1, "近5个交易日均值": 5, "近10个交易日均值": 10, "近20个交易日均值": 20}
 ACTIVE = re.compile(r"(?is)<\s*/?\s*(?:script|iframe|object|embed|style|img|a)\b|!\[|\]\s*\(\s*(?:javascript|data|file):")
+MARKET_LABELS = REPORT_RULES["fields"]["market_labels"]
+MONEYFLOW_HEADER = tuple(REPORT_RULES["fields"]["moneyflow_header"])
+MONEYFLOW_ROWS = {"当日" if window == 1 else f"近{window}日": window for window in FLOW_WINDOWS}
 HEADER_SEPARATOR = re.compile(r"^\|[ :|\-]+\|$")
 
 
@@ -90,6 +98,13 @@ def _generated_in_window(value, cutoff, now):
     first = cutoff.astimezone(MARKET_TZ).replace(second=0, microsecond=0)
     last = now.astimezone(MARKET_TZ).replace(second=0, microsecond=0)
     return first <= minute <= last
+
+
+def comparison_parts(cell):
+    parts = COMPARISON_BREAK.split(cell)
+    if len(parts) == 1 and not NA.fullmatch(cell) and (split := COMPARISON_SPACE.fullmatch(cell)):
+        return split.groups()
+    return parts
 
 
 def _check_number(cell, fact):
@@ -184,7 +199,9 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
         if (len(seen) < len(needed) or [row[0] for row in seen if row and row[0] in fixed_set] != fixed
                 or any(len(row) != len(needed[0]) or not all(row) for row in seen)):
             issues.append(f"表格 {index} 缺必填行、列、值或顺序不一致")
-        if any(cell.upper().startswith("N/A") and not NA.fullmatch(cell) for row in seen for cell in row):
+        if any(part.upper().startswith("N/A") and not NA.fullmatch(part)
+               for row in seen for cell in row
+               for part in (comparison_parts(cell) if len(row) == 4 and row[0] in COMPARISON_WINDOWS else (cell,))):
             issues.append(f"表格 {index} 的 N/A 缺少具体原因")
     meta = metadata(markdown)
     symbol = inputs["symbol"]
@@ -201,6 +218,13 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
     for name in ("行情状态", "报告生成时间", "分析周期"):
         if not meta.get(name) or meta[name].upper().startswith("N/A"):
             issues.append(f"报告基本信息缺少 {name}")
+    day = inputs["data_date"].isoformat()
+    target = payload.get("target_daily") or {}
+    previous = payload.get("previous_daily") or {}
+    if (str(target.get("trade_date")) != day or target.get("adjust") != "none"
+            or (previous and (not previous.get("trade_date") or str(previous["trade_date"]) >= day
+                              or previous.get("adjust") != "none"))):
+        issues.append("当日或上一日行情与数据包基准交易日或不复权口径不一致")
     if payload.get("market_phase") != "CLOSED_CONFIRMED" or meta.get("行情状态") not in (
         "正式收盘", "最近已确认收盘的有效交易日"
     ):
@@ -270,6 +294,14 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                     continue
                 label = row[0].replace("*", "")
                 checks = {}
+                window = MONEYFLOW_ROWS.get(label) if header == MONEYFLOW_HEADER else None
+                if window is not None:
+                    for column, band in enumerate(BANDS, 1):
+                        ref = f"moneyflow.net_{window}d_{band}"
+                        item = facts.get(ref)
+                        if item and item["value"] is not None:
+                            facts[ref] = {**item, "unit": "CNY"}
+                            bindings[(table, index, column)] = (ref, "none")
                 if header[:3] == ("观察指标", "行业板块", "相关概念板块"):
                     board_window = {"当日涨跌幅": 1, "近5日涨跌幅": 5, "近20日涨跌幅": 20}.get(label)
                     if board_window:
@@ -280,9 +312,8 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                 if intraday and label in {"涨跌幅", "振幅"}:
                     metric = "return" if label == "涨跌幅" else "amplitude"
                     checks = {1: f"session_{metric}_current", 2: f"session_{metric}_previous"}
-                if intraday and label in {"换手率", "总市值", "流通市值"}:
-                    field = {"换手率": "turnover_rate", "总市值": "market_cap",
-                             "流通市值": "float_market_cap"}[label]
+                if intraday and label in MARKET_LABELS:
+                    field = MARKET_LABELS[label]
                     for column, when in ((1, "current"), (2, "previous")):
                         ref = f"report_raw.{when}.{field}"
                         if facts.get(ref, {}).get("value") is not None:
@@ -290,8 +321,7 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                 if intraday and label == "量比":
                     checks = {1: "local_volume_ratio_21", 2: "previous_local_volume_ratio_21"}
                 if comparison_table:
-                    period = {"上一交易日": 1, "近5个交易日均值": 5,
-                              "近10个交易日均值": 10, "近20个交易日均值": 20}.get(label)
+                    period = COMPARISON_WINDOWS.get(label)
                     if period:
                         amount_ref = ("previous.volume" if period == 1 else f"technical_facts.daily.volume_ma{period}")
                         change_ref = ("volume_vs_previous_session_pct" if period == 1 else f"volume_vs_ma{period}_pct")
@@ -306,7 +336,12 @@ def validate_report(inputs, markdown, manifest, *, plan=None, now, packet_mode=F
                             base, change = facts.get(base_ref), facts.get(pct_ref)
                             if base is None and change is None:
                                 continue
-                            parts = re.split(r"\s*<br\s*/?>\s*", row[column], flags=re.I) if len(row) > column else []
+                            cell = row[column] if len(row) > column else ""
+                            if NA.fullmatch(cell) and not any(
+                                item and item["value"] is not None for item in (base, change)
+                            ):
+                                continue
+                            parts = comparison_parts(cell)
                             if len(parts) != 2 or not all(
                                 _check_number(part, source or {"value": None})
                                 and ((part.endswith(display_unit) if position == 0 and display_unit != "元"
