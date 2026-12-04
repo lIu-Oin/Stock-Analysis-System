@@ -17,9 +17,10 @@ from .collection import (
 from .models import DataError, MarketError, iso_date
 from .config import MODES, Settings
 from .evaluation import price_level_stats
-from .automatic_research import STOCK_INPUT, handoff, resolve, run as prepare_agent
+from .automatic_research import STOCK_INPUT, resolve, run as prepare_agent
 from .archive import REPO
 from .batch import collect_watchlist, plan_batch
+from .cli_input import PACKET_LIMIT, read_json, read_text
 from .operational_log import configure as configure_operation_log
 from .operations import backup_database, health_details, restore_drill, space_status
 from .packet_report import process_report, report_readiness
@@ -30,11 +31,11 @@ from .providers.hithink import HiThinkProvider, SDK_COMMIT, SDK_ROOT
 from .quality_store import dispatch_import as import_quality, register_import as register_quality_import
 from .quant_results import query_results
 from .queries import QUERIES, _index_code, query_params, register_queries
-from .research import build_research_inputs, prepare_research
+from .research import build_research_inputs
 from .sectors import prepare_sector
 from .services import MarketService
 from .storage import MarketStorage
-from .workflow import _read_json, _read_text, dispatch as dispatch_workflow, register_commands as register_workflow
+from .workflow import dispatch as dispatch_workflow, register_commands as register_workflow
 
 
 def _parse_date(value):
@@ -62,9 +63,7 @@ def _parser():
     commands.add_parser("status", help="查看数据库状态")
     register_quality_import(commands, _parse_date)
     automatic = commands.add_parser("analyze", help="准备个股盘后临时研判数据包")
-    automatic.add_argument("symbol", nargs="?")
-    automatic.add_argument("--retry-analysis", "--task-id", metavar="TASK_ID", help="回读既有冻结研究包")
-    automatic.add_argument("--legacy", action="store_true", help=argparse.SUPPRESS)
+    automatic.add_argument("symbol")
     automatic.add_argument("--request-budget", type=int, help="本次 HTTP 请求预算")
     automatic.add_argument("--packet-out", type=Path, help="保存 UTF-8 临时 JSON 到新文件")
     report = commands.add_parser("report", help="使用同一数据包校验并可选归档 V3.0 报告")
@@ -129,7 +128,7 @@ def _parser():
     search.add_argument("--limit", type=int, default=10)
     quote = commands.add_parser("quote", help="获取并保存最新行情快照")
     quote.add_argument("symbol")
-    research = commands.add_parser("prepare-research", help="核验并冻结个股研判输入")
+    research = commands.add_parser("prepare-research", help="核验指定时点的量化结果")
     research.add_argument("symbol")
     research.add_argument("--start", type=_parse_date, required=True)
     research.add_argument("--end", type=_parse_date, help="省略时选择最近已确认的有效交易日")
@@ -137,7 +136,7 @@ def _parser():
     research.add_argument("--sector", type=_index_code)
     research.add_argument("--benchmark", type=_index_code)
     research.add_argument("--sync", action="store_true", help="按本次范围同步目标日行情和前复权历史")
-    research.add_argument("--quant", action="store_true", help="保存量化结果并输出研判输入")
+    research.add_argument("--quant", action="store_true", required=True, help="保存并输出量化核验结果")
     quant = commands.add_parser("quant-results", help="按证券及交易日查询量化结果")
     stats = commands.add_parser("price-level-stats", help="按档位统计原报告价位的次日验证")
     stats.add_argument("symbol")
@@ -184,7 +183,7 @@ def _parser():
     commands.add_parser("disk-space", help="只读查询存储占用与空闲空间")
     register_workflow(commands, _parse_date)
     register_queries(commands, _parse_date)
-    return parser, automatic
+    return parser
 
 
 def _doctor(storage, provider):
@@ -237,7 +236,7 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    parser, automatic = _parser()
+    parser = _parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     # Global options take one value and must precede the command or bare code.
     index = 0
@@ -246,8 +245,6 @@ def main(argv=None):
     if index < len(argv) and STOCK_INPUT.fullmatch(argv[index]):
         argv.insert(index, "analyze")
     args = parser.parse_args(argv)
-    if args.command == "analyze" and bool(args.symbol) == bool(args.retry_analysis):
-        automatic.error("请选择股票代码或 --retry-analysis")
     exit_code = 0
     try:
         settings = Settings.load(args.config)
@@ -263,47 +260,42 @@ def main(argv=None):
         provider = HiThinkProvider() if remote else None
         service = MarketService(storage, provider, mode=mode)
         if args.command == "analyze":
-            if args.retry_analysis:
-                result = handoff(storage, args.retry_analysis)
-            else:
-                result = prepare_agent(service, args.symbol, settings=settings,
-                                       budget=args.request_budget, temporary=not args.legacy)
-            exit_code = int(result["status"] not in ("EVIDENCE_READY", "COMPLETE"))
+            result = prepare_agent(service, args.symbol, settings=settings, budget=args.request_budget)
+            exit_code = int(result["status"] != "EVIDENCE_READY")
             if args.packet_out and "packet" in result:
                 with args.packet_out.open("x", encoding="utf-8") as stream:
                     json.dump(result, stream, ensure_ascii=False, allow_nan=False, default=_json_default)
         elif args.command == "report":
             if args.packet == "-" and hasattr(sys.stdin, "reconfigure"):
                 sys.stdin.reconfigure(encoding="utf-8")
-            packet = _read_json(args.packet, stdin=sys.stdin)
-            checks = _read_json(args.checks) if args.checks else None
+            packet = read_json(args.packet, stdin=sys.stdin, file_limit=PACKET_LIMIT)
+            checks = read_json(args.checks) if args.checks else None
             if args.markdown is None:
                 if args.archive or args.reviewed or args.revision:
                     raise DataError("归档、修订和复核确认需要 --markdown")
                 result = report_readiness(packet, checks)
                 exit_code = int(not result["ready_for_report"])
             else:
-                result = process_report(packet, _read_text(args.markdown), now=service.clock(),
+                result = process_report(packet, read_text(args.markdown), now=service.clock(),
                                         archive_root=REPO / settings.private_archive_root if args.archive else None,
                                         revision=args.revision, checks=checks, reviewed=args.reviewed)
                 exit_code = int(not result.get("valid") and result.get("state") != "COMPLETE")
         elif args.command == "verify-moneyflow":
             if args.evidence == "-" and hasattr(sys.stdin, "reconfigure"):
                 sys.stdin.reconfigure(encoding="utf-8")
-            result = verify_moneyflow(storage, _read_json(args.evidence, stdin=sys.stdin), now=service.clock(),
+            result = verify_moneyflow(storage, read_json(args.evidence, stdin=sys.stdin), now=service.clock(),
                                       commit=args.commit)
             exit_code = int(result["status"] not in ("VERIFIED", "PARTIAL"))
         elif args.command == "verify-report-raw":
             if args.evidence == "-" and hasattr(sys.stdin, "reconfigure"):
                 sys.stdin.reconfigure(encoding="utf-8")
-            result = verify_report_raw(storage, _read_json(args.evidence, stdin=sys.stdin),
+            result = verify_report_raw(storage, read_json(args.evidence, stdin=sys.stdin),
                                        now=service.clock(), source=service.source, commit=args.commit)
             exit_code = int(result["status"] != "VERIFIED")
         elif args.command == "resolve":
             result = {"status": "IDENTIFIED", "symbol": resolve(service, args.query)}
         elif args.command == "workflow":
-            result, exit_code = dispatch_workflow(service, args, evaluation_windows=settings.evaluation_windows,
-                                                  private_root=REPO / settings.private_archive_root)
+            result, exit_code = dispatch_workflow(service, args, evaluation_windows=settings.evaluation_windows)
         elif args.command == "import-quality":
             result = import_quality(storage, args, now=service.clock())
         elif args.command == "batch":
@@ -363,13 +355,9 @@ def main(argv=None):
                 raise DataError("板块与基准指数须同时指定")
             options = {"sync": args.sync or mode == "refresh", "as_of": args.as_of, "sector": args.sector,
                        "benchmark": args.benchmark, "api_confirmation": True}
-            if args.quant:
-                result = build_research_inputs(service, args.symbol, args.start, args.end,
-                                               persist=True, level_parameters=settings.price_levels, **options)
-                exit_code = int(result["data_quality"]["grade"] == "D")
-            else:
-                result = prepare_research(service, args.symbol, args.start, args.end, **options)
-                exit_code = int(result["quality_status"] == "D")
+            result = build_research_inputs(service, args.symbol, args.start, args.end,
+                                           persist=True, level_parameters=settings.price_levels, **options)
+            exit_code = int(result["data_quality"]["grade"] == "D")
         elif args.command == "quant-results":
             result = query_results(storage, args.symbol, args.date, metric=args.metric)
         elif args.command == "price-level-stats":
@@ -401,15 +389,15 @@ def main(argv=None):
         recovery = {"analyze": "doctor / status / analyze <代码>",
                     "resolve": "检查证券名称或提供带交易所后缀的代码",
                     "collect-stock": "collection-status RUN_ID / collect-stock --resume RUN_ID",
-                    "workflow": "workflow status TASK_ID / workflow resume TASK_ID / workflow archive TASK_ID"}
+                    "workflow": "workflow status TASK_ID / workflow evidence TASK_ID"}
         print(json.dumps({"status": "FAILED", "error": str(exc), "command": args.command,
-                          "recovery": recovery.get(args.command), "task_id": getattr(args, "task_id", None)
-                          or getattr(args, "retry_analysis", None)}, ensure_ascii=False))
+                          "recovery": recovery.get(args.command), "task_id": getattr(args, "task_id", None)},
+                         ensure_ascii=False))
         return 1
     except (duckdb.Error, OSError) as exc:
         logging.error("数据库操作失败（%s）", type(exc).__name__)
         print(json.dumps({"status": "FAILED", "error": type(exc).__name__, "command": args.command,
-                          "task_id": getattr(args, "task_id", None) or getattr(args, "retry_analysis", None),
-                          "recovery": "doctor / workflow status TASK_ID"}, ensure_ascii=False))
+                          "task_id": getattr(args, "task_id", None), "recovery": "doctor / status"},
+                         ensure_ascii=False))
         return 1
     return exit_code

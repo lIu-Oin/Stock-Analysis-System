@@ -53,11 +53,6 @@ reuse_news = true  # 优先复用可用新闻缓存
 [archive]
 private_root = "data/个股档案"  # 报告存放路径，须位于 data 下
 
-# 外部调度（兼容配置）
-[schedule]
-enabled = false  # 旧调度开关
-after = "16:00"  # 北京时间，15:00 或以后
-
 # 交易预案算法参数调节
 [price_levels]
 lookback = 120  # 01 结构窗口，20–250 根，须大于 platform_days 和 2 × pivot_radius

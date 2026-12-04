@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from datetime import time
 import tomllib
 
 from .models import DataError, stock_code
@@ -79,8 +78,6 @@ class Settings:
     database: str = "data/market.duckdb"
     mode: str = "auto"
     watchlist: tuple[WatchedSecurity, ...] = ()
-    schedule_enabled: bool = False
-    schedule_after: time = time(16)
     evaluation_windows: tuple[int, ...] = (1, 5, 10, 20)
     log_level: str = "INFO"
     log_file: str | None = None
@@ -138,18 +135,8 @@ class Settings:
                     or Path(root).parts[:1] != ("data",) or ".." in Path(root).parts):
                 raise DataError("仓库内的私有归档路径须位于 data 下")
             values["private_archive_root"] = root
-        schedule = values.pop("schedule", {})
-        if (not isinstance(schedule, dict) or set(schedule) - {"enabled", "after"}
-                or type(schedule.get("enabled", False)) is not bool):
-            raise DataError("调度设置须包含布尔 enabled 和北京时间 after")
-        try:
-            after = time.fromisoformat(schedule.get("after", "16:00"))
-        except (TypeError, ValueError):
-            raise DataError("调度 after 须为北京时间 HH:MM") from None
-        if after.tzinfo or after < time(15):
-            raise DataError("调度 after 须为北京时间 15:00 或以后")
-        values["schedule_enabled"] = schedule.get("enabled", False)
-        values["schedule_after"] = after
+        # Older local configuration files may still contain the retired schedule table.
+        values.pop("schedule", None)
         values["watchlist"] = _watchlist(values.get("watchlist", []))
         windows = values.get("evaluation_windows", [1, 5, 10, 20])
         if (not isinstance(windows, list) or not windows

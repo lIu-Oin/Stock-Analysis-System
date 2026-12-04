@@ -1,14 +1,16 @@
 """Derive report readiness from evidence in the current research packet."""
 
 from .evidence import encode_evidence
+from .models import DataError
 from .quality import FORMAL_GRADES, effective_report_grade
 from .raw_report import MARKET_FIELDS
-from .rules import REPORT_RULES, RULES_FINGERPRINT
+from .report_evidence import report_protocol
+from .rules import REPORT_RULES
 from .web_moneyflow import BANDS, FLOW_WINDOWS
 from .web_sources import MARKET_SOURCES, OFFICIAL_SOURCES, SOURCE_ENTRIES, website_publisher
 
-WEB_QUERY_BUDGET = REPORT_RULES["workflow"]["max_urls_per_task"]
-REASONS = frozenset(REPORT_RULES["workflow"]["unavailable_reasons"])
+WEB_QUERY_BUDGET = REPORT_RULES["evidence"]["max_urls_per_task"]
+REASONS = frozenset(REPORT_RULES["evidence"]["unavailable_reasons"])
 
 
 def report_tasks(payload):
@@ -72,8 +74,16 @@ def evidence_readiness(payload, data_version, checks=None):
     """Checks record human observations. Only program-read evidence is VERIFIED."""
     quality = payload["data_quality"]
     grade = effective_report_grade(quality["grade"], quality.get("grade_scheme"))
-    tasks = report_tasks(payload)
     issues = []
+    allowed = grade in FORMAL_GRADES
+    if allowed:
+        try:
+            if payload.get("report_protocol") != report_protocol():
+                issues.append("研判数据包的规范或规则版本与当前版本不一致，请重新运行 analyze")
+        except DataError as exc:
+            issues.append(str(exc))
+        allowed = not issues
+    tasks = report_tasks(payload) if allowed else []
     by_id = {item["task_id"]: item for item in tasks}
     resolutions = []
     if checks is not None:
@@ -116,7 +126,6 @@ def evidence_readiness(payload, data_version, checks=None):
 
     pending = [item for item in tasks if item["required"] and item["status"] not in
                ("VERIFIED", "UNAVAILABLE", "REVIEWED")]
-    allowed = grade in FORMAL_GRADES
     ready = allowed and not issues and not pending
     degraded = ready and any(item["status"] == "UNAVAILABLE" for item in tasks)
     return {
@@ -128,8 +137,7 @@ def evidence_readiness(payload, data_version, checks=None):
     }
 
 
-def report_review_token(data_version, markdown, checks, *, context=None):
+def report_review_token(data_version, markdown, checks):
     return encode_evidence({
         "data_version": data_version, "markdown": markdown, "checks": checks,
-        "rules_fingerprint": RULES_FINGERPRINT, "context": context,
     })[0]

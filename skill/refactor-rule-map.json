@@ -80,7 +80,11 @@
       "owner": "AGENTS.md",
       "before": "人工或未程序化",
       "after": "部分实现",
-      "action": "按阶段路由"
+      "action": "阶段级规范在执行工作流索引维护，当前规范与规则配置摘要绑定临时数据包",
+      "checks": [
+        "src/stock_analysis/report_evidence.py",
+        "src/stock_analysis/report_readiness.py"
+      ]
     },
     {
       "id": "A06",
@@ -822,7 +826,11 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移、合并或程序化"
+      "action": "仅 analyze 生成正式研判数据包，使用采集检查点、已核验证据和量化结果",
+      "checks": [
+        "src/stock_analysis/automatic_research.py",
+        "tests/test_report_workflow.py"
+      ]
     },
     {
       "id": "W04",
@@ -836,7 +844,13 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "已实现",
-      "action": "迁移、合并或程序化"
+      "action": "按包摘要、取证处置、数值与正文校验、复核标识和归档核验推进",
+      "checks": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/packet_report.py",
+        "src/stock_analysis/archive.py"
+      ]
     },
     {
       "id": "W05",
@@ -923,11 +937,32 @@
     },
     {
       "rule": "P10/M03-M10/T01-T07",
-      "detail": "分析体系及输出模版保留的表述与执行原则仍有重叠。保持 V3.0 文本摘要及历史冻结任务兼容，暂未迁移。"
+      "detail": "分析体系、输出模版与执行原则的重叠表述仍保留，旧研判记录只按历史数据处理。"
     },
     {
       "rule": "A11-A13",
       "detail": "上市公司公告原文核查及网页失败记录需人工确认；程序校验记录结构和授权出处。"
     }
-  ]
+  ],
+  "execution_refactor_base": "d75c620",
+  "execution_compatibility": {
+    "current": [
+      "resolve",
+      "analyze",
+      "verify-report-raw",
+      "verify-moneyflow",
+      "report"
+    ],
+    "historical_reads": [
+      "workflow status",
+      "workflow packet",
+      "workflow evidence"
+    ],
+    "historical_verification": [
+      "workflow verify-plan",
+      "workflow evaluate-plan",
+      "price-level-stats"
+    ],
+    "database": "V6 日常研判；V5/V6 旧记录可读。历史任务表、历史归档表及证据表保留原结构和内容。"
+  }
 }

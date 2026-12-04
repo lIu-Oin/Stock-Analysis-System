@@ -49,11 +49,7 @@ def process_report(packet, markdown, *, now, archive_root=None, revision=None, c
         return {"valid": False, "data_version": digest, "state": execution["stage"],
                 "execution": execution, "manual_review": [],
                 "issues": execution["issues"] + ["必要取证未完成或核心数据不满足正式交付条件"]}
-    manifest = {"schema_version": 1, "data_version": digest,
-                "policy_version": payload["data_quality"]["policy_version"],
-                "calculation_version": payload["indicators"]["calculation_version"],
-                "review": {name: [] for name in ("facts", "calculations", "assumptions", "judgments")}}
-    validation = validate_report(inputs, markdown, manifest, now=now, packet_mode=True)
+    validation = validate_report(inputs, markdown, now=now)
     validation.update(data_version=digest, execution=execution)
     if not validation["valid"]:
         return {**validation, "state": "VALIDATION_FAILED"}

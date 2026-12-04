@@ -13,7 +13,6 @@ from uuid import uuid4
 
 from .models import MARKET_TZ, DataError, stock_code
 from .operations import publish_new_file
-from .quality import FORMAL_GRADES, effective_report_grade
 from .report_validation import metadata
 from .report_evidence import report_data_cutoff
 from .storage import MarketStorage
@@ -213,47 +212,6 @@ def _atomic_write(path, data, *, replace):
         pending.unlink(missing_ok=True)
 
 
-def _reserve(storage, task, report, root, visibility):
-    path = _security_folder(root, task["symbol"], metadata(report["payload"]["markdown"])["股票名称"])
-    stamp = report["data_date"].isoformat()
-    stem = f"{path.name} {stamp}"
-    with storage.connect() as con, storage.transaction(con):
-        old = storage.rows(con, "SELECT * FROM report_archives WHERE report_version = ?", (report["data_version"],))
-        if old:
-            if old[0]["archive_root"] != str(root) or old[0]["visibility"] != visibility:
-                raise DataError("冻结报告的原归档范围不可变更")
-            return old[0]
-        used = {row[0] for row in con.execute("SELECT report_path FROM report_archives WHERE archive_root = ?",
-                                              (str(root),)).fetchall()}
-        revision = 1
-        while True:
-            suffix = f"_修订{revision:02}" if revision > 1 else ""
-            output = (path / f"{stem}{suffix}.md").relative_to(root).as_posix()
-            if output not in used and not (root / output).exists():
-                break
-            revision += 1
-        if revision > 1 and not report["payload"].get("revision_reason"):
-            raise DataError("同日修订报告必须说明修订原因")
-        row = {"report_version": report["data_version"], "task_id": task["task_id"],
-               "symbol": report["symbol"], "source": report["source"], "data_date": report["data_date"],
-               "archive_root": str(root), "report_path": output,
-               "tracking_path": (path / TRACKING).relative_to(root).as_posix(),
-               "markdown_hash": _sha(report["payload"]["markdown"].encode("utf-8")),
-               "visibility": visibility, "state": "FROZEN"}
-        con.execute("""
-            INSERT INTO report_archives(report_version, task_id, symbol, source, data_date, archive_root,
-                report_path, tracking_path, markdown_hash, visibility, state)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, tuple(row.values()))
-        return row
-
-
-def _mark(storage, item, state):
-    with storage.connect() as con, storage.transaction(con):
-        con.execute("UPDATE report_archives SET state = ?, updated_at = now() WHERE report_version = ?",
-                    (state, item["report_version"]))
-
-
 def _index_entry(report, path):
     summary = report["payload"]["manifest"]["tracking"]
     values = [summary[name] for name in ("conclusion", "risk", "observation")]
@@ -271,13 +229,11 @@ def _index_entry(report, path):
             f"收盘 {close} 元；{thresholds}；{values[1]} | {verification}；{values[2]} | [报告](<{path.name}>) |\n")
 
 
-def archive_scope(root, visibility):
+def _private_root(root):
     root = _safe(Path(root).absolute())
-    if visibility not in ("private", "project"):
-        raise DataError("必须显式指定 private 或 project 归档范围")
-    if visibility == "private" and root.is_relative_to(REPO) and not root.is_relative_to(REPO / "data"):
+    if root.is_relative_to(REPO) and not root.is_relative_to(REPO / "data"):
         raise DataError("仓库内私有报告须使用 Git 忽略的 data 路径")
-    return {"root": str(root), "visibility": visibility}
+    return root
 
 
 def verify_archive(item, report):
@@ -292,29 +248,13 @@ def verify_archive(item, report):
     return {**item, "state": "COMPLETE", "path": str(target), "tracking_file": str(tracking)}
 
 
-def archive_report(storage, task, report, root, visibility, *, progress=None):
-    root = Path(archive_scope(root, visibility)["root"])
-    if (report.get("kind") != "stock_report" or effective_report_grade(
-            report["quality_status"], report["payload"].get("grade_scheme"),
-    ) not in FORMAL_GRADES
-            or report["payload"].get("workflow_id") != task["task_id"]
-            or not report["payload"].get("validation", {}).get("valid")):
-        raise DataError("归档要求当前任务的已验证正式报告证据")
-    with MarketStorage(root / ".research_output")._lock("archive"):
-        item = _reserve(storage, task, report, root, visibility)
-        verified = _write_archive(item, report, after_report=lambda: _mark(storage, item, "REPORT_WRITTEN"),
-                                  progress=progress)
-        _mark(storage, item, "COMPLETE")
-        return verified
-
-
 def archive_packet_report(report, root):
-    root = Path(archive_scope(root, "private")["root"])
-    folder = _security_folder(root, report["symbol"], metadata(report["payload"]["markdown"])["股票名称"])
+    root = _private_root(root)
     stamp = report["data_date"].isoformat()
     raw = report["payload"]["markdown"].encode("utf-8")
     digest = _sha(raw)
     with MarketStorage(root / ".research_output")._lock("archive"):
+        folder = _security_folder(root, report["symbol"], metadata(report["payload"]["markdown"])["股票名称"])
         target = folder / f"{folder.name} {stamp}.md"
         if target.exists() and _sha(_bounded_bytes(target)) != digest:
             if not report["payload"].get("revision_reason"):
@@ -331,7 +271,7 @@ def archive_packet_report(report, root):
         return _write_archive(item, report)
 
 
-def _write_archive(item, report, *, after_report=None, progress=None):
+def _write_archive(item, report):
     root = Path(item["archive_root"])
     target, tracking = _archive_paths(root, item)
     raw = report["payload"]["markdown"].encode("utf-8")
@@ -362,10 +302,6 @@ def _write_archive(item, report, *, after_report=None, progress=None):
         _atomic_write(target, raw, replace=False)
         if _sha(_bounded_bytes(target)) != item["markdown_hash"]:
             raise DataError("正式报告文件未通过写入校验")
-    if after_report:
-        after_report()
-    if progress:
-        progress("UPDATE_TRACKING")
     if updated is not None:
         _atomic_write(tracking, updated, replace=True)
     return verify_archive(item, report)

@@ -1,4 +1,4 @@
-"""Build verified research inputs and support the legacy evidence reader."""
+"""Build verified market data and quantitative inputs."""
 
 from datetime import datetime, time
 from functools import partial
@@ -218,19 +218,3 @@ def build_research_inputs(service, symbol, start, end=None, *, sync=False, as_of
         if reference["value"] is not None:
             payload["price_levels"]["pivot_reference"] = reference["value"]
     return payload
-
-
-def prepare_research(service, symbol, start, end=None, *, sync=False, as_of=None,
-                     sector=None, benchmark=None, concept=None, workflow_id=None, historical_research=None,
-                     api_confirmation=False):
-    symbol = stock_code(symbol)
-    payload = build_research_inputs(
-        service, symbol, start, end, sync=sync, as_of=as_of,
-        sector=sector, benchmark=benchmark, concept=concept, api_confirmation=api_confirmation,
-    )
-    if workflow_id is not None:
-        payload.update(workflow_id=workflow_id, historical_research=historical_research)
-    return service.storage.freeze_evidence(
-        "stock_research", symbol, service.source, payload["end"],
-        payload["data_quality"]["grade"], payload,
-    )
