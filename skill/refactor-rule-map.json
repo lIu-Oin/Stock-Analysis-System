@@ -14,7 +14,12 @@
       "owner": "AGENTS.md",
       "before": "人工或未程序化",
       "after": "人工或未程序化",
-      "action": "保留"
+      "action": "保留",
+      "implementation_files": [],
+      "test_cases": [],
+      "verification_status": "MANUAL",
+      "last_verified_commit": null,
+      "verification_gap": "文件和行号交付由人工或 Agent 核对。"
     },
     {
       "id": "A02",
@@ -30,7 +35,12 @@
       "owner": "AGENTS.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "合并职责入口"
+      "action": "合并职责入口",
+      "implementation_files": [],
+      "test_cases": [],
+      "verification_status": "MANUAL",
+      "last_verified_commit": null,
+      "verification_gap": "角色划分由人执行，工具提供相应入口。"
     },
     {
       "id": "A03",
@@ -46,7 +56,21 @@
       "owner": "AGENTS.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "拆分启动命令到工作流"
+      "action": "拆分启动命令到工作流",
+      "implementation_files": [
+        "src/stock_analysis/cli.py",
+        "src/stock_analysis/endpoint_registry.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_retired_cli_actions_are_unavailable"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "CLI 兼容入口",
+      "verification_gap": "端点授权组合"
     },
     {
       "id": "A04",
@@ -63,7 +87,25 @@
       "owner": "AGENTS.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留路由，行情时点引用执行原则"
+      "action": "保留路由，行情时点引用执行原则",
+      "implementation_files": [
+        "src/stock_analysis/automatic_research.py",
+        "src/stock_analysis/cli.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_offline_prepare_agent_blocks_incomplete_data_without_task_records"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "证券名称和代码识别",
+      "verification_gap": "交互触发及消歧场景"
     },
     {
       "id": "A05",
@@ -84,7 +126,25 @@
       "checks": [
         "src/stock_analysis/report_evidence.py",
         "src/stock_analysis/report_readiness.py"
-      ]
+      ],
+      "implementation_files": [
+        "src/stock_analysis/report_evidence.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_outdated_norms_require_new_packet_and_review"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "规范指纹与正式报告门禁",
+      "verification_gap": "按任务选取专项规范"
     },
     {
       "id": "A06",
@@ -101,7 +161,21 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留业务规则，移出入口"
+      "action": "保留业务规则，移出入口",
+      "implementation_files": [
+        "src/stock_analysis/collection.py",
+        "src/stock_analysis/quant_results.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "原始响应回读和量化持久化",
+      "verification_gap": "其他行情与计算端点"
     },
     {
       "id": "A07",
@@ -118,7 +192,30 @@
       "owner": "src/stock_analysis/report_rules.toml",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "配置化，人工确认网页原文"
+      "action": "配置化，人工确认网页原文",
+      "implementation_files": [
+        "src/stock_analysis/web_sources.py",
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_source_policy_preserves_all_entries_and_disclosure_path"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "白名单、公告来源类别和行情锚点",
+      "verification_gap": "实际网页访问凭据、跨来源冲突"
     },
     {
       "id": "A08",
@@ -135,7 +232,30 @@
       "owner": "skill/研判执行工作流.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "合并"
+      "action": "合并",
+      "implementation_files": [
+        "src/stock_analysis/automatic_research.py",
+        "src/stock_analysis/cli.py",
+        "src/stock_analysis/migrations.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_offline_prepare_agent_blocks_incomplete_data_without_task_records"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_retired_cli_actions_are_unavailable"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_v6_requires_explicit_migration_for_archiving"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "临时包、旧入口退出及显式迁移",
+      "verification_gap": "标准输入和临时文件 CLI 端到端"
     },
     {
       "id": "A09",
@@ -153,7 +273,31 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "合并后加入取证覆盖"
+      "action": "合并后加入取证覆盖",
+      "implementation_files": [
+        "src/stock_analysis/research.py",
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/sectors.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_configured_quality_precedence_and_invalid_rules"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_d_grade_always_stops"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "四级门禁、双日字段中的单日核验",
+      "verification_gap": "双日网页覆盖及板块采集组合",
+      "conflict_resolution": "旧工作流第54行只写缺值时查，第94行明确每次查。保留逐次查和同花顺优先取值。"
     },
     {
       "id": "A10",
@@ -170,7 +314,21 @@
       "owner": "skill/研判执行工作流.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "合并"
+      "action": "合并",
+      "implementation_files": [
+        "src/stock_analysis/web_moneyflow.py",
+        "src/stock_analysis/automatic_research.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "同口径资金证据入库并重新生成包",
+      "verification_gap": "多来源冲突及完整跨日窗口"
     },
     {
       "id": "A11",
@@ -184,7 +342,28 @@
       "owner": "src/stock_analysis/report_rules.toml",
       "before": "人工或未程序化",
       "after": "部分实现",
-      "action": "字段级待办及查询预算"
+      "action": "字段级待办及查询预算",
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_verified_zero_and_open_tasks_are_distinct"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_confirmed_gaps_degrade_and_unverified_evidence_blocks"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "待办、零值、失败和缺项处置",
+      "verification_gap": "真实网页访问及替代入口查找"
     },
     {
       "id": "A12",
@@ -201,7 +380,30 @@
       "owner": "skill/研判执行工作流.md",
       "before": "人工或未程序化",
       "after": "部分实现",
-      "action": "迁移，部分结构化"
+      "action": "迁移，部分结构化",
+      "implementation_files": [
+        "src/stock_analysis/sectors.py",
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/web_moneyflow.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_ready_after_evidence_readback_and_official_review"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "模拟板块归属、正式公告、单档资金事实",
+      "verification_gap": "板块采集与四档全窗口组合"
     },
     {
       "id": "A13",
@@ -217,7 +419,29 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移并程序门禁"
+      "action": "迁移并程序门禁",
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_confirmed_gaps_degrade_and_unverified_evidence_blocks"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_verified_zero_and_open_tasks_are_distinct"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "缺项门禁及数值不可替代缺项",
+      "verification_gap": "正文全部缺项的语义复核"
     },
     {
       "id": "A14",
@@ -235,7 +459,26 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "分属模板、原则和量化工作流"
+      "action": "分属模板、原则和量化工作流",
+      "implementation_files": [
+        "src/stock_analysis/report_evidence.py",
+        "src/stock_analysis/pivot_points.py",
+        "src/stock_analysis/price_levels.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "无历史章节与价位结果存储",
+      "verification_gap": "枢轴点匹配及正文事实分类"
     },
     {
       "id": "A15",
@@ -251,7 +494,20 @@
       "owner": "AGENTS.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "写盘约束与工作流错误处理分属"
+      "action": "写盘约束与工作流错误处理分属",
+      "implementation_files": [
+        "src/stock_analysis/archive.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "归档文件写入及模拟写失败",
+      "verification_gap": "Windows 批处理入口与 PowerShell 专项验证"
     },
     {
       "id": "A16",
@@ -267,7 +523,20 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移，保持人工语义复核"
+      "action": "迁移，保持人工语义复核",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "数值与缺项校验",
+      "verification_gap": "正文逐章复核"
     },
     {
       "id": "A17",
@@ -284,7 +553,21 @@
       "owner": "skill/研判执行工作流.md",
       "before": "人工或未程序化",
       "after": "人工或未程序化",
-      "action": "迁移到成稿复核"
+      "action": "迁移到成稿复核",
+      "implementation_files": [
+        "src/stock_analysis/analysis_metrics.py",
+        "src/stock_analysis/price_levels.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_rule_matrix.py",
+          "case": "RuleMatrixTests.test_support_requires_retest_after_reclaim"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "支撑失守后收复并重新测试",
+      "verification_gap": "平台、缺口及实际行情的逐项样例"
     },
     {
       "id": "A18",
@@ -300,7 +583,29 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "已实现",
-      "action": "绑定数据、草稿、规则及取证记录"
+      "action": "绑定数据、草稿、规则及取证记录",
+      "implementation_files": [
+        "src/stock_analysis/packet_report.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_rehashed_packet_requires_fresh_evidence_checks"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_outdated_norms_require_new_packet_and_review"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_validation_and_archive_transitions"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "同包校验、规则变化及复核标识绑定",
+      "verification_gap": "实际语义复核由人工或 Agent 完成"
     },
     {
       "id": "A19",
@@ -317,7 +622,25 @@
       "owner": "skill/研判执行工作流.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "合并，补充复核标识"
+      "action": "合并，补充复核标识",
+      "implementation_files": [
+        "src/stock_analysis/archive.py",
+        "src/stock_analysis/workflow.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_v5_historical_records_are_readable_and_plans_can_be_verified"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "哈希、重复归档、同日修订、旧报告查询",
+      "verification_gap": "人工清理临时文件"
     },
     {
       "id": "A20",
@@ -334,7 +657,25 @@
       "owner": "skill/研判执行工作流.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "合并"
+      "action": "合并",
+      "implementation_files": [
+        "src/stock_analysis/collection.py",
+        "src/stock_analysis/automatic_research.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_offline_prepare_agent_blocks_incomplete_data_without_task_records"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "预算中断恢复和 D 级降级",
+      "verification_gap": "其他独立取数端点"
     },
     {
       "id": "P01",
@@ -348,7 +689,21 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/collection.py",
+        "src/stock_analysis/services.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "实测数据路径的离线替身",
+      "verification_gap": "线上授权和能力披露"
     },
     {
       "id": "P02",
@@ -362,7 +717,21 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/quality.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "盘后报告时点和身份检查",
+      "verification_gap": "盘前、盘中及专项判断"
     },
     {
       "id": "P03",
@@ -376,7 +745,30 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/collection.py",
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/web_sources.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_source_policy_preserves_all_entries_and_disclosure_path"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "增量采集、白名单取证及失败门禁",
+      "verification_gap": "网页实际访问"
     },
     {
       "id": "P04",
@@ -390,7 +782,26 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/quality.py",
+        "src/stock_analysis/repository.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "交易日与不复权口径、报表单位",
+      "verification_gap": "其他行情时效边界"
     },
     {
       "id": "P05",
@@ -404,7 +815,25 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/repository.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "日 K、复权口径及核心行情校验",
+      "verification_gap": "所有独立交叉来源组合"
     },
     {
       "id": "P06",
@@ -418,7 +847,21 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/indicators.py",
+        "src/stock_analysis/quant_results.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "技术计算进入临时包的流程",
+      "verification_gap": "指标公式、样本边界的专项数值基准"
     },
     {
       "id": "P07",
@@ -432,7 +875,22 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/analysis_metrics.py",
+        "src/stock_analysis/web_moneyflow.py",
+        "src/stock_analysis/sectors.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "行情与部分资金回读",
+      "verification_gap": "多周期算法及语义推断"
     },
     {
       "id": "P08",
@@ -446,7 +904,25 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/analysis_metrics.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "公告类别、披露日及来源检查",
+      "verification_gap": "其他财报口径与网页实际访问"
     },
     {
       "id": "P09",
@@ -460,7 +936,25 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/price_levels.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "价位结果存储及等级门禁",
+      "verification_gap": "情景语义和各价格带的专项数值基准"
     },
     {
       "id": "P10",
@@ -474,7 +968,31 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/research.py",
+        "src/stock_analysis/quality.py",
+        "src/stock_analysis/rules.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_configured_quality_precedence_and_invalid_rules"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_d_grade_always_stops"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_confirmed_gaps_degrade_and_unverified_evidence_blocks"
+        }
+      ],
+      "verification_status": "VERIFIED",
+      "last_verified_commit": null,
+      "verification_scope": "全部等级、配置改动与降级",
+      "verification_gap": ""
     },
     {
       "id": "P11",
@@ -488,7 +1006,25 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/raw_report.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "生成时点、来源字段、人工转录摘要",
+      "verification_gap": "全文事实与推断区分及实际网页访问"
     },
     {
       "id": "P12",
@@ -502,7 +1038,31 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/archive.py",
+        "src/stock_analysis/evaluation.py",
+        "src/stock_analysis/quant_results.py",
+        "src/stock_analysis/workflow.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_v5_historical_records_are_readable_and_plans_can_be_verified"
+        }
+      ],
+      "verification_status": "VERIFIED",
+      "last_verified_commit": null,
+      "verification_scope": "归档修订、哈希、历史验证和补写",
+      "verification_gap": ""
     },
     {
       "id": "P13",
@@ -516,7 +1076,25 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/web_sources.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_source_policy_preserves_all_entries_and_disclosure_path"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "白名单和报告结构约束",
+      "verification_gap": "全局禁则需人工复核"
     },
     {
       "id": "P14",
@@ -530,7 +1108,25 @@
       "owner": "skill/研判执行原则 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留 V3.0 业务表述；全局入口引用"
+      "action": "保留 V3.0 业务表述；全局入口引用",
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/packet_report.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_rehashed_packet_requires_fresh_evidence_checks"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_validation_and_archive_transitions"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "版本与复核标识约束",
+      "verification_gap": "真实原文及实盘证据全流程"
     },
     {
       "id": "M01",
@@ -544,7 +1140,25 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/automatic_research.py",
+        "src/stock_analysis/cli.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_offline_prepare_agent_blocks_incomplete_data_without_task_records"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_retired_cli_actions_are_unavailable"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "个股临时包入口",
+      "verification_gap": "专项路由由 Agent 判断"
     },
     {
       "id": "M02",
@@ -558,7 +1172,25 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/research.py",
+        "src/stock_analysis/automatic_research.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_offline_prepare_agent_blocks_incomplete_data_without_task_records"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "采集范围与数据不全的降级",
+      "verification_gap": "条件数据及长历史窗口边界"
     },
     {
       "id": "M03",
@@ -572,7 +1204,26 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/analysis_metrics.py",
+        "src/stock_analysis/price_levels.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "量价字段及核心价格校验",
+      "verification_gap": "平台、缺口、背离的独立测试"
     },
     {
       "id": "M04",
@@ -586,7 +1237,21 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/sectors.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_ready_after_evidence_readback_and_official_review"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "已核验板块成分标识支持成稿",
+      "verification_gap": "板块比较和排名未覆盖"
     },
     {
       "id": "M05",
@@ -600,7 +1265,30 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/web_moneyflow.py",
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_confirmed_gaps_degrade_and_unverified_evidence_blocks"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "单档及缺项披露",
+      "verification_gap": "五个窗口的完整源序列及推断"
     },
     {
       "id": "M06",
@@ -614,7 +1302,21 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/indicators.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "指标生成链路",
+      "verification_gap": "具体趋势解释和多指标公式基准"
     },
     {
       "id": "M07",
@@ -628,7 +1330,25 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "公告、来源及披露时间校验",
+      "verification_gap": "风险判断与实际原文复核"
     },
     {
       "id": "M08",
@@ -642,7 +1362,26 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/evaluation.py",
+        "src/stock_analysis/plans.py",
+        "src/stock_analysis/archive.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_v5_historical_records_are_readable_and_plans_can_be_verified"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "新旧报告的历史验证",
+      "verification_gap": "其他行情区间和公司行动边界"
     },
     {
       "id": "M09",
@@ -656,7 +1395,25 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/price_levels.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "价位入库及 B 级交易条件限制",
+      "verification_gap": "条件情景及风险收益语义"
     },
     {
       "id": "M10",
@@ -670,7 +1427,34 @@
       "owner": "skill/个股研判体系 V3.0.md",
       "before": "人工或未程序化",
       "after": "人工或未程序化",
-      "action": "保留分析体系"
+      "action": "保留分析体系",
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/packet_report.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_confirmed_gaps_degrade_and_unverified_evidence_blocks"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_validation_and_archive_transitions"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_rehashed_packet_requires_fresh_evidence_checks"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "章节、取证、校验和复核标识",
+      "verification_gap": "正文评价及 Agent 交付"
     },
     {
       "id": "T00",
@@ -684,7 +1468,20 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "VERIFIED",
+      "last_verified_commit": null,
+      "verification_scope": "基本信息和模板结构校验",
+      "verification_gap": ""
     },
     {
       "id": "T01",
@@ -700,7 +1497,26 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/analysis_metrics.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "核心行情及复权校验",
+      "verification_gap": "完整量价和平台、缺口逐项核对",
+      "conflict_resolution": "第1.3节模板以空格分隔，旧工作流要求换行。新校验兼容两种。"
     },
     {
       "id": "T02",
@@ -714,7 +1530,21 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/sectors.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_ready_after_evidence_readback_and_official_review"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "板块归属门禁",
+      "verification_gap": "联动判断和排名"
     },
     {
       "id": "T03",
@@ -728,7 +1558,25 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/web_moneyflow.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "分档数值及缺项校验",
+      "verification_gap": "全部窗口与文字解释"
     },
     {
       "id": "T04",
@@ -742,7 +1590,21 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/indicators.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "指标产出及数据链路",
+      "verification_gap": "EXPMA 等独立精度和趋势解释"
     },
     {
       "id": "T05",
@@ -756,7 +1618,29 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/raw_report.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_ready_after_evidence_readback_and_official_review"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "公告来源与日期门禁",
+      "verification_gap": "全文风险与影响判断"
     },
     {
       "id": "T06",
@@ -770,7 +1654,25 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_evidence.py",
+        "src/stock_analysis/archive.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_v5_historical_records_are_readable_and_plans_can_be_verified"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "无历史格式及有历史回读",
+      "verification_gap": "有历史时各小节正文结构"
     },
     {
       "id": "T07",
@@ -784,7 +1686,25 @@
       "owner": "skill/研判输出模版 V3.0.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "保留原模版，增强确定性校验"
+      "action": "保留原模版，增强确定性校验",
+      "implementation_files": [
+        "src/stock_analysis/report_validation.py",
+        "src/stock_analysis/price_levels.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "交易预案禁用等级及价位结果存储",
+      "verification_gap": "情景与清单逐项语义复核"
     },
     {
       "id": "W01",
@@ -798,7 +1718,26 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/cli.py",
+        "src/stock_analysis/collection.py",
+        "src/stock_analysis/raw_report.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_retired_cli_actions_are_unavailable"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "临时入口、原始采集、网页核验",
+      "verification_gap": "真实 HTTP 访问链路"
     },
     {
       "id": "W02",
@@ -812,7 +1751,21 @@
       "owner": "src/stock_analysis/report_rules.toml",
       "before": "已实现",
       "after": "已实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/web_sources.py",
+        "src/stock_analysis/report_rules.toml"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_source_policy_preserves_all_entries_and_disclosure_path"
+        }
+      ],
+      "verification_status": "VERIFIED",
+      "last_verified_commit": null,
+      "verification_scope": "19 入口与附件网址准入",
+      "verification_gap": ""
     },
     {
       "id": "W03",
@@ -830,7 +1783,30 @@
       "checks": [
         "src/stock_analysis/automatic_research.py",
         "tests/test_report_workflow.py"
-      ]
+      ],
+      "implementation_files": [
+        "src/stock_analysis/research.py",
+        "src/stock_analysis/automatic_research.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_configured_quality_precedence_and_invalid_rules"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "评级时点、单位和采集结果",
+      "verification_gap": "不同历史窗口边界"
     },
     {
       "id": "W04",
@@ -850,7 +1826,34 @@
         "src/stock_analysis/report_validation.py",
         "src/stock_analysis/packet_report.py",
         "src/stock_analysis/archive.py"
-      ]
+      ],
+      "implementation_files": [
+        "src/stock_analysis/report_readiness.py",
+        "src/stock_analysis/packet_report.py",
+        "src/stock_analysis/archive.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_real_validation_archive_and_history_against_temporary_storage"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_validation_and_archive_transitions"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_rehashed_packet_requires_fresh_evidence_checks"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_v5_historical_records_are_readable_and_plans_can_be_verified"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "复核、错误、归档、回读",
+      "verification_gap": "正文语义复核"
     },
     {
       "id": "W05",
@@ -864,7 +1867,24 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/raw_report.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_incomplete_or_wrong_source_claims_do_not_resolve"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "换手率、公告、来源、数值锚点",
+      "verification_gap": "财务、估值、板块原值完整覆盖"
     },
     {
       "id": "W06",
@@ -878,7 +1898,21 @@
       "owner": "skill/研判执行工作流.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/web_moneyflow.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "原值及资金入库回读",
+      "verification_gap": "真实网页证明、跨日同源累计"
     },
     {
       "id": "W07",
@@ -892,7 +1926,22 @@
       "owner": "skill/研判执行工作流.md",
       "before": "已实现",
       "after": "已实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/quant_results.py",
+        "src/stock_analysis/pivot_points.py",
+        "src/stock_analysis/evaluation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "量化结果和历史价位统计",
+      "verification_gap": "枢轴点匹配数值专项"
     },
     {
       "id": "W08",
@@ -906,7 +1955,21 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/batch.py",
+        "src/stock_analysis/report_validation.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_rule_matrix.py",
+          "case": "RuleMatrixTests.test_batch_plan_counts_shared_market_request_once"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "批量预演共享市场请求及预算约束",
+      "verification_gap": "批量真实采集及辅助字段组合"
     },
     {
       "id": "W09",
@@ -923,7 +1986,26 @@
       "owner": "skill/研判执行工作流.md",
       "before": "部分实现",
       "after": "部分实现",
-      "action": "迁移、合并或程序化"
+      "action": "迁移、合并或程序化",
+      "implementation_files": [
+        "src/stock_analysis/raw_report.py",
+        "src/stock_analysis/report_readiness.py"
+      ],
+      "test_cases": [
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_collection_resumes_and_analyze_reuses_evidence_and_quant_results"
+        },
+        {
+          "file": "tests/test_report_workflow.py",
+          "case": "ReportWorkflowTests.test_verified_zero_and_open_tasks_are_distinct"
+        }
+      ],
+      "verification_status": "PARTIAL",
+      "last_verified_commit": null,
+      "verification_scope": "盘后原值、必需待办和零值",
+      "verification_gap": "两日网页入口逐次查询由人工或 Agent 执行",
+      "conflict_resolution": "采用明确的逐次查询要求，仍优先使用合格的同花顺原值。"
     }
   ],
   "open_items": [
@@ -964,5 +2046,18 @@
       "price-level-stats"
     ],
     "database": "V6 日常研判；V5/V6 旧记录可读。历史任务表、历史归档表及证据表保留原结构和内容。"
+  },
+  "verification_run": {
+    "tested_base_commit": "367db10c0e41217df41687f8a3f1f8aeab004514",
+    "scope": "在未提交工作区运行测试。last_verified_commit 保留 null，避免把未提交实现归于基线提交。"
+  },
+  "coverage": {
+    "total": 61,
+    "VERIFIED": 4,
+    "PARTIAL": 55,
+    "UNTESTED": 0,
+    "MANUAL": 2,
+    "programmatic": 59,
+    "with_test": 59
   }
 }

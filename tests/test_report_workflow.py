@@ -1,9 +1,11 @@
 """Offline regression checks for the V3.0 packet report gates."""
 
 import json
+from copy import deepcopy
 import re
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from shutil import copyfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,7 +17,7 @@ import duckdb
 from stock_analysis import workflow
 from stock_analysis.archive import TRACKING, _atomic_write, _index_entry, archive_packet_report, history_refs
 from stock_analysis.cli import _parser
-from stock_analysis.collection import ENDPOINTS, collect_stock, read_collected, read_raw_response
+from stock_analysis.collection import ENDPOINTS, collect_stock, migrate_database, read_collected, read_raw_response
 from stock_analysis.config import Settings
 from stock_analysis.automatic_research import run as prepare_agent
 from stock_analysis.evidence import encode_evidence
@@ -26,6 +28,8 @@ from stock_analysis.packet_report import process_report, report_readiness
 from stock_analysis.quality import GRADE_SCHEME
 from stock_analysis.quant_results import query_results
 from stock_analysis.raw_report import KIND as RAW_KIND, verify_report_raw
+from stock_analysis.research import grade_research
+from stock_analysis.rules import REPORT_RULES, validate_field_rules, validate_quality_rules
 from stock_analysis.report_evidence import report_protocol, report_template
 from stock_analysis.services import MarketService
 from stock_analysis.storage import SCHEMA, MarketStorage
@@ -112,6 +116,30 @@ def market_fixture(first, last):
 
 
 class ReportWorkflowTests(TestCase):
+    def test_field_configuration_checks_references_and_units(self):
+        for label, definition in (("开盘价", ["high", "CNY"]), ("开盘价", ["open", "股"]),
+                                  ("开盘价", ["missing", "CNY"])):
+            fields = deepcopy(REPORT_RULES["fields"])
+            fields["core_market"][label] = definition
+            with self.assertRaisesRegex(ValueError, "核心行情字段"):
+                validate_field_rules(fields)
+
+    def test_configured_quality_precedence_and_invalid_rules(self):
+        rules = deepcopy(REPORT_RULES["quality"])
+        modules = {name: {"status": "COMPLETE", "reason": None} for name in rules["required_modules"]}
+        self.assertEqual(grade_research(modules)["grade"], "SSS")
+        modules["moneyflow"] = {"status": "UNKNOWN", "reason": "缺证据"}
+        self.assertEqual(grade_research(modules)["grade"], "A")
+        rules["rating"][1]["missing_any"].append("moneyflow")
+        validate_quality_rules(rules)
+        with mock.patch.dict(REPORT_RULES, {"quality": rules}):
+            self.assertEqual(grade_research(modules)["grade"], "B")
+            del modules["security"]
+            self.assertEqual(grade_research(modules)["grade"], "D")
+        rules["rating"][1]["missing_any"].append("unknown_module")
+        with self.assertRaisesRegex(ValueError, "quality.rating"):
+            validate_quality_rules(rules)
+
     def test_source_policy_preserves_all_entries_and_disclosure_path(self):
         self.assertEqual(len(set(SOURCE_ENTRIES)), 19)
         self.assertTrue(all(website_publisher(link) for link in SOURCE_ENTRIES))
@@ -207,31 +235,68 @@ class ReportWorkflowTests(TestCase):
         self.assertIn("当日或上一日行情与数据包基准交易日或不复权口径不一致", mismatched["issues"])
         with TemporaryDirectory() as folder:
             root = Path(folder) / "archive"
-            result = process_report(item, draft, now=NOW, checks=checks, archive_root=root,
+            database = MarketStorage(Path(folder) / "fixture.duckdb")
+            database.initialize()
+
+            def fail_tracking(path, data, *, replace):
+                if path.name == TRACKING:
+                    raise OSError("跟踪档案暂时不可写")
+                return _atomic_write(path, data, replace=replace)
+
+            with mock.patch("stock_analysis.archive._atomic_write", side_effect=fail_tracking):
+                pending = process_report(item, draft, now=NOW, checks=checks, storage=database, archive_root=root,
+                                         reviewed=validation["review_token"])
+            self.assertEqual(pending["state"], "ARCHIVE_FAILED")
+            self.assertEqual(len(list(root.rglob("*.md"))), 1)
+            self.assertEqual(history_refs(database, root, item["symbol"], date(2026, 1, 7), NOW)["reports"], [])
+            with database.connect_read_only() as con:
+                self.assertEqual(con.execute("SELECT archived_at FROM formal_report_archives").fetchall(), [(None,)])
+
+            result = process_report(item, draft, now=NOW, checks=checks, storage=database, archive_root=root,
                                     reviewed=validation["review_token"])
             self.assertEqual(result["state"], "COMPLETE", result)
             self.assertEqual(Path(result["path"]).read_text(encoding="utf-8"), draft)
             self.assertTrue(Path(result["tracking_file"]).is_file())
-            database = MarketStorage(Path(folder) / "fixture.duckdb")
-            database.initialize()
             refs = history_refs(database, root, item["symbol"], date(2026, 1, 7), NOW)
             self.assertEqual(len(refs["reports"]), 1)
-            repeated = process_report(item, draft, now=NOW, checks=checks, archive_root=root,
+            self.assertEqual(refs["reports"][0]["status"], "VERIFIED")
+            self.assertEqual(refs["reports"][0]["archive_id"], result["archive_id"])
+            self.assertEqual(result["data_version"], item["data_version"])
+            self.assertEqual(result["rules_fingerprint"], body["report_protocol"]["rules_fingerprint"])
+            self.assertEqual(result["validation_status"], "REPORT_VALIDATED")
+            self.assertEqual(history_refs(database, root, item["symbol"], date(2026, 1, 7),
+                                          NOW - timedelta(seconds=1))["reports"], [])
+            repeated = process_report(item, draft, now=NOW + timedelta(seconds=1), checks=checks,
+                                      storage=database, archive_root=root,
                                       reviewed=validation["review_token"])
             self.assertEqual(repeated["path"], result["path"])
+            self.assertEqual(repeated["archived_at"], NOW)
             self.assertEqual(Path(result["tracking_file"]).read_text(encoding="utf-8-sig").count("[报告]"), 1)
 
             revised = draft + "\n补充离线复核说明。"
             new_token = process_report(item, revised, now=NOW, checks=checks)["review_token"]
-            failed = process_report(item, revised, now=NOW, checks=checks, archive_root=root, reviewed=new_token)
+            failed = process_report(item, revised, now=NOW, checks=checks, storage=database,
+                                    archive_root=root, reviewed=new_token)
             self.assertEqual(failed["state"], "ARCHIVE_FAILED")
-            updated = process_report(item, revised, now=NOW, checks=checks, archive_root=root, reviewed=new_token,
+            updated = process_report(item, revised, now=NOW, checks=checks, storage=database,
+                                     archive_root=root, reviewed=new_token,
                                      revision="补充复核说明")
             self.assertEqual(updated["state"], "COMPLETE")
             self.assertIn("_修订02", updated["path"])
             self.assertEqual(Path(result["path"]).read_text(encoding="utf-8"), draft)
             refs = history_refs(database, root, item["symbol"], date(2026, 1, 7), NOW)
             self.assertEqual(len(refs["reports"]), 2)
+            _atomic_write(Path(result["path"]), b"\xffmodified", replace=True)
+            refs = history_refs(database, root, item["symbol"], date(2026, 1, 7), NOW)
+            self.assertEqual([entry["status"] for entry in refs["reports"]], ["VERIFIED", "HASH_CONFLICT"])
+            rejected = process_report(item, draft, now=NOW, checks=checks, storage=database, archive_root=root,
+                                      reviewed=validation["review_token"])
+            self.assertEqual(rejected["state"], "ARCHIVE_FAILED")
+            self.assertEqual(Path(result["path"]).read_bytes(), b"\xffmodified")
+            with database.connect_read_only() as con:
+                self.assertEqual(con.execute("SELECT count(*) FROM formal_report_archives").fetchone()[0], 2)
+                for table in ("research_workflow_tasks", "research_workflow_events", "report_archives"):
+                    self.assertEqual(con.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
 
     def test_offline_prepare_agent_blocks_incomplete_data_without_task_records(self):
         with TemporaryDirectory() as folder:
@@ -298,7 +363,28 @@ class ReportWorkflowTests(TestCase):
             verified = verify_report_raw(database, {"symbol": symbol, "observations": [market, official]},
                                          now=NOW, source="hithink", commit=True)
             self.assertEqual(verified["status"], "VERIFIED", verified)
+            self.assertEqual(verified["accepted"][0]["source_evidence"], {
+                "capture_kind": "MANUAL_TRANSCRIPTION", "observation_sha256": encode_evidence(market)[0]})
             self.assertEqual(verified["accepted"][1]["publication_precision"], "date")
+            self.assertEqual(verified["accepted"][0]["normalized_value"], "1.00")
+            cap = {**market, "field": "market_cap", "source_label": "总市值", "value": "1.23", "unit": "亿元",
+                   "normalized_value": "1"}
+            normalized = verify_report_raw(database, {"symbol": symbol, "observations": [cap]},
+                                           now=NOW, source="hithink")
+            self.assertEqual(normalized["accepted"][0]["normalized_value"], "123000000.00")
+            bad_observations = [
+                {**market, "url": "https://example.org/quote"},
+                {**official, "url": PUBLIC_SOURCE},
+                {key: value for key, value in market.items() if key != "value"},
+                {**market, "high": "99"},
+                {**market, "unit": "元"},
+            ]
+            for observation in bad_observations:
+                with self.subTest(observation=observation):
+                    rejected = verify_report_raw(database, {"symbol": symbol, "observations": [observation]},
+                                                 now=NOW, source="hithink", commit=True)
+                    self.assertEqual(rejected["status"], "UNVERIFIED")
+                    self.assertFalse(rejected["written"])
             flow = {"symbol": symbol, "trade_date": end.isoformat(), "session": "closed", "observed_at": observed,
                     "url": PUBLIC_SOURCE, "publisher": "eastmoney", "upstream": "eastmoney", "methodology": "分单净额",
                     "methodology_evidence": "离线样例口径", "data_at": observed, "unit": "元", "net": {"large": 123}}
@@ -311,9 +397,12 @@ class ReportWorkflowTests(TestCase):
                           "| 报告生成时间 | 2026-01-05 15:45 |\n\n### 7.1 支撑位及压力位\n\n"
                           "| 价位 | 数值 |\n| --- | --- |\n| P 当前收盘价 | 10元 |\n| S1 第一支撑位 | 9元 |\n"
                           "| R1 第一压力位 | 11元 |\n")
-            archive_packet_report({"symbol": symbol, "data_date": previous, "quality_status": "A", "payload": {
-                "markdown": old_report, "core_close": 10, "plan_levels": {},
-                "manifest": {"tracking": {"conclusion": "样例", "risk": "样例", "observation": "样例"}}}}, archive_root)
+            archive = archive_packet_report(database, {"symbol": symbol, "source": "hithink", "data_date": previous,
+                "quality_status": "A", "data_version": "fixture-data-version",
+                "rules_fingerprint": report_protocol()["rules_fingerprint"], "payload": {
+                    "markdown": old_report, "core_close": 10, "plan_levels": {},
+                    "manifest": {"tracking": {"conclusion": "样例", "risk": "样例", "observation": "样例"}},
+                }}, archive_root, clock=lambda: NOW - timedelta(days=1))
             collect_stock(database, symbol, previous, end, ("corporate-actions",), clock=service.clock, fetch=fetch)
             # Align database-generated acquisition times with the synthetic fixture clock.
             with database.connect() as con:
@@ -322,7 +411,13 @@ class ReportWorkflowTests(TestCase):
                 con.execute("INSERT INTO corporate_action_coverage VALUES (?, 'hithink', 'scope', ?, ?, ?, 'fixture')",
                             (symbol, previous, end, NOW))
             offline = MarketService(database, mode="offline", clock=lambda: NOW)
-            refreshed = prepare_agent(offline, symbol, settings=Settings(history_years=1, private_archive_root=str(archive_root)))
+            offline_settings = Settings(history_years=1, private_archive_root=str(archive_root))
+            tracking_path = Path(archive["tracking_file"])
+            original_tracking = tracking_path.read_bytes()
+            with mock.patch("stock_analysis.archive._atomic_write", side_effect=OSError("盘符暂时不可写")):
+                refreshed = prepare_agent(offline, symbol, settings=offline_settings)
+            self.assertTrue(refreshed["history_tracking"]["issues"])
+            self.assertEqual(tracking_path.read_bytes(), original_tracking)
             self.assertNotEqual(refreshed["data_version"], item["data_version"])
             modules = refreshed["packet"]["analysis_modules"]
             self.assertEqual(modules["report_raw"]["facts"]["current.turnover_rate"]["value"], "1.00")
@@ -332,6 +427,26 @@ class ReportWorkflowTests(TestCase):
             verification = refreshed["packet"]["historical_verification"]
             self.assertEqual(verification["status"], "COMPLETE", verification)
             self.assertEqual(verification["events"][0]["levels"]["S1"]["status"], "HELD")
+            self.assertEqual(verification["report"]["archive_id"], archive["archive_id"])
+            durable = query_results(database, symbol, end, metric="history.plan_verification")
+            linked = [row["result"] for row in durable if row["result"] is not None]
+            self.assertEqual(len(linked), 1)
+            self.assertEqual(linked[0]["report"]["sha256"], archive["markdown_hash"])
+            with mock.patch("stock_analysis.automatic_research.evaluate_history_report", return_value={
+                "status": "UNKNOWN", "reason": "本次没有新的验证结果",
+            }):
+                repaired = prepare_agent(offline, symbol, settings=offline_settings)
+            self.assertEqual(repaired["history_tracking"], {"updated": 1, "issues": []})
+            tracking = tracking_path.read_text(encoding="utf-8-sig")
+            self.assertIn("S1 触及后守住", tracking)
+            self.assertIn("R1 触及受阻", tracking)
+            self.assertEqual(tracking.count("history-verification:"), 1)
+            self.assertEqual(Path(archive["path"]).read_text(encoding="utf-8"), old_report)
+            repeated = prepare_agent(offline, symbol, settings=offline_settings)
+            self.assertEqual(repeated["history_tracking"], {"updated": 0, "issues": []})
+            self.assertEqual(tracking_path.read_text(encoding="utf-8-sig"), tracking)
+            rows = query_results(database, symbol, end, metric="history.plan_verification")
+            self.assertEqual(sum(row["result"] is not None for row in rows), 1)
             self.assertEqual(price_level_stats(database, symbol)["levels"]["S1"]["HELD"], 1)
             self.assertFalse(report_readiness(refreshed, confirmed_gaps(item))["ready_for_report"])
             with database.connect_read_only() as con:
@@ -431,6 +546,36 @@ class ReportWorkflowTests(TestCase):
                 for table in ("research_workflow_tasks", "research_workflow_events", "report_archives"):
                     self.assertEqual(con.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 1)
 
+    def test_v6_requires_explicit_migration_for_archiving(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            storage = MarketStorage(root / "v6.duckdb")
+            with duckdb.connect(str(storage.path)) as con, storage.transaction(con):
+                con.execute(SCHEMA)
+                migrate(con, target=6)
+            evidence = storage.freeze_evidence("test_observation", "002938.SZ", "web", date(2026, 1, 6),
+                                               "VERIFIED", {"value": 123})
+            item = packet("B")
+            draft = offline_report(item).replace("0.0123万元", "N/A（离线样本缺项）")
+            checks = confirmed_gaps(item)
+            review = process_report(item, draft, now=NOW, checks=checks)
+            self.assertTrue(review["valid"], review)
+            result = process_report(item, draft, now=NOW, checks=checks, storage=storage,
+                                    archive_root=root / "archive", reviewed=review["review_token"])
+            self.assertEqual(result["state"], "ARCHIVE_FAILED")
+            self.assertIn("需要 V7", result["issues"][0])
+            self.assertEqual(list((root / "archive").rglob("*.md")), [])
+            backup = root / "backup.duckdb"
+            copyfile(storage.path, backup)
+            with self.assertRaises(DataError):
+                migrate_database(storage, backup=backup)
+            history = migrate_database(storage, backup=backup, authorized=True)
+            self.assertEqual(history[-1]["version"], 7)
+            self.assertEqual(storage.read_evidence("test_observation", "002938.SZ", "web", date(2026, 1, 6),
+                                                   evidence["data_version"]), evidence)
+            with MarketStorage(backup).connect_read_only() as con:
+                self.assertEqual(schema_version(con), 6)
+
     @mock.patch("stock_analysis.packet_report.archive_packet_report")
     @mock.patch("stock_analysis.packet_report.validate_report")
     def test_validation_and_archive_transitions(self, validate, archive):
@@ -460,11 +605,13 @@ class ReportWorkflowTests(TestCase):
         archive.assert_not_called()
 
         archive.side_effect = OSError("disk fault")
-        failed = process_report(item, "draft", now=NOW, checks=checks, archive_root="unused", reviewed=token)
+        failed = process_report(item, "draft", now=NOW, checks=checks, storage=mock.Mock(),
+                                archive_root="unused", reviewed=token)
         self.assertEqual(failed["state"], "ARCHIVE_FAILED")
         self.assertFalse(failed["valid"])
         archive.side_effect = None
         archive.return_value = {"state": "COMPLETE"}
-        completed = process_report(item, "draft", now=NOW, checks=checks, archive_root="unused", reviewed=token)
+        completed = process_report(item, "draft", now=NOW, checks=checks, storage=mock.Mock(),
+                                   archive_root="unused", reviewed=token)
         self.assertEqual(completed["state"], "COMPLETE")
         self.assertEqual(completed["data_version"], item["data_version"])

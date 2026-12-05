@@ -4,7 +4,7 @@ from hashlib import sha256
 
 from .models import DataError
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 API_SCHEMA = """
 CREATE TABLE api_sync_runs (
@@ -140,6 +140,19 @@ CREATE TABLE quant_results (
 );
 """
 
+REPORT_ARCHIVE_SCHEMA = """
+CREATE TABLE formal_report_archives (
+    archive_id VARCHAR PRIMARY KEY,
+    symbol VARCHAR NOT NULL, source VARCHAR NOT NULL, data_date DATE NOT NULL,
+    data_version VARCHAR NOT NULL, markdown_hash VARCHAR NOT NULL,
+    rules_fingerprint VARCHAR NOT NULL, validation_status VARCHAR NOT NULL,
+    archive_root VARCHAR NOT NULL, report_path VARCHAR NOT NULL, tracking_path VARCHAR NOT NULL,
+    archived_at TIMESTAMPTZ,
+    UNIQUE (archive_root, report_path),
+    CHECK (validation_status = 'REPORT_VALIDATED')
+);
+"""
+
 
 def schema_version(connection):
     tables = {name for name, in connection.execute(
@@ -216,6 +229,16 @@ def schema_version(connection):
             SELECT calculated_at, sample_start, sample_end, source_refs,
                    calculation_basis, result, missing_reason FROM quant_results LIMIT 0
         """)
+    if versions[-1] >= 7:
+        if (keys.get("formal_report_archives") != ("archive_id",)
+                or history[6].get("migration_name") != "formal_report_archives"
+                or history[6].get("checksum") != sha256(REPORT_ARCHIVE_SCHEMA.encode("utf-8")).hexdigest()):
+            raise DataError("数据库 V7 正式报告归档表或迁移校验值不匹配")
+        connection.execute("""
+            SELECT symbol, source, data_date, data_version, markdown_hash, rules_fingerprint,
+                   validation_status, archive_root, report_path, tracking_path, archived_at
+            FROM formal_report_archives LIMIT 0
+        """)
     return versions[-1]
 
 
@@ -283,4 +306,11 @@ def migrate(connection, target=SCHEMA_VERSION):
             INSERT INTO market_schema_version(version, migration_name, checksum)
             VALUES (6, 'quant_results', ?)
         """, (sha256(QUANT_SCHEMA.encode("utf-8")).hexdigest(),))
+        version = 6
+    if version == 6 and target >= 7:
+        connection.execute(REPORT_ARCHIVE_SCHEMA)
+        connection.execute("""
+            INSERT INTO market_schema_version(version, migration_name, checksum)
+            VALUES (7, 'formal_report_archives', ?)
+        """, (sha256(REPORT_ARCHIVE_SCHEMA.encode("utf-8")).hexdigest(),))
     schema_version(connection)

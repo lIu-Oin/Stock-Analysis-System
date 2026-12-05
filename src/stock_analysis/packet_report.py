@@ -5,7 +5,7 @@ from datetime import date
 
 import duckdb
 
-from .archive import archive_packet_report
+from .archive import archive_packet_report, history_level_details
 from .evidence import encode_evidence
 from .models import DataError, stock_code
 from .quality import FORMAL_GRADES, TRADE_PLAN_GRADES, effective_report_grade
@@ -39,7 +39,8 @@ def report_readiness(packet, checks=None):
     return evidence_readiness(inputs["payload"], inputs["data_version"], checks)
 
 
-def process_report(packet, markdown, *, now, archive_root=None, revision=None, checks=None, reviewed=None):
+def process_report(packet, markdown, *, now, storage=None, archive_root=None, archive_clock=None,
+                   revision=None, checks=None, reviewed=None):
     inputs = _packet_inputs(packet)
     payload, digest = inputs["payload"], inputs["data_version"]
     quality = payload["data_quality"]
@@ -69,22 +70,21 @@ def process_report(packet, markdown, *, now, archive_root=None, revision=None, c
     history = payload.get("historical_verification") or {}
     if history.get("status") == "COMPLETE" and history.get("events"):
         event = history["events"][0]
-        labels = {"UNTOUCHED": "未触及", "HELD": "触及后守住", "REJECTED": "触及受阻",
-                  "TESTING": "收盘在带内", "INVALIDATED": "越过容差失效",
-                  "BOUNDARY_PENDING": "越界待确认"}
-        details = "、".join(f"{key} {labels[item['status']]}" for key, item in event["levels"].items()
-                            if item.get("status") in labels)
+        details = history_level_details(event)
         if details:
             summary["observation"] = f"{event['trade_date']} 原价位验证 {details}"
     report = {
         **inputs,
+        "rules_fingerprint": payload["report_protocol"]["rules_fingerprint"],
         "payload": {"markdown": markdown, "manifest": {"tracking": summary}, "revision_reason": revision,
                     "core_close": payload["target_daily"]["close"],
                     "plan_levels": ({key: value for key, value in payload.get("price_levels", {}).get("levels", {}).items()
                                      if value} if effective_grade in TRADE_PLAN_GRADES else {})},
     }
     try:
-        archived = archive_packet_report(report, archive_root)
+        if storage is None:
+            raise DataError("正式归档需要关联数据库")
+        archived = archive_packet_report(storage, report, archive_root, clock=archive_clock or (lambda: now))
     except (DataError, OSError, UnicodeError, duckdb.Error) as exc:
         return {**validation, "valid": False, "state": "ARCHIVE_FAILED", "issues": [str(exc)]}
     return {**archived, "data_version": digest, "review_token": token}

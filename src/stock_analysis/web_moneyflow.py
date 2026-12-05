@@ -93,6 +93,8 @@ def verify_moneyflow(storage, payload, *, now, commit=False):
     for index, observation in enumerate(observations, 1):
         row = _observation(observation, symbol, day, now)
         if row and (checked is None or row["publisher"] in checked):
+            row["source_evidence"] = {"capture_kind": "MANUAL_TRANSCRIPTION",
+                                      "observation_sha256": encode_evidence(observation)[0]}
             accepted.append(row)
         else:
             rejected.append(index)

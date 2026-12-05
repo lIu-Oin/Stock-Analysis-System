@@ -6,7 +6,7 @@
 
 在 Windows 可双击 `bin/setup.bat` 安装依赖、固定版本同花顺 SDK 并初始化新库。`bin/run.bat` 是 CLI 的便捷入口。Windows、Linux 和 macOS 也可在 64 位 Python 3.11 或以上的项目环境中用 `python -m pip install -e .` 安装项目，再以 `python -m stock_analysis` 调用。联网同花顺能力还需同一环境中的固定版本 SDK 和有效的 `HITHINK_FINANCE_API_KEY` 或现有安全凭据。Windows 的 `bin/SetApiKey.cmd` 可用于配置。独立离线安装不需要同花顺凭据。手动准备 SDK 时，按 `src/stock_analysis/_sdk_version.py` 的提交固定源码，将源码放在 `.sdk-source/Financial-API-<SDK_COMMIT>`，在同一 Python 环境中安装其 `python/` 子目录，再运行 `doctor` 检查。
 
-新库可由 `init` 初始化至 V6。V6 新增独立量化结果表 `quant_results`，保留旧研判记录及历史查询兼容性。新增盘后研判统一使用临时数据包，项目继续保存原始数据、已核验证据、量化结果和正式报告。升级须先授权、关闭写入、核验无 WAL、备份和隔离演练，再使用 `migrate-db --allow-existing --backup <备份路径>`。严禁将凭据写入项目配置。
+新库可由 `init` 初始化至 V7。V7 在 V6 的量化结果表 `quant_results` 基础上新增独立的正式报告归档表 `formal_report_archives`，保留旧研判记录和历史查询。V6 仍可生成数据包和校验报告，新增正式归档需要 V7。新增盘后研判统一使用临时数据包，项目继续保存原始数据、已核验证据、量化结果和正式报告。升级须先授权、关闭写入、核验无 WAL、备份和隔离演练，再使用 `migrate-db --allow-existing --backup <备份路径>`。严禁将凭据写入项目配置。
 
 ## 常用入口
 

@@ -16,23 +16,27 @@ from .quality import GRADE_SCHEME
 from .quant_results import persist_results, research_pivot_reference, research_price_levels, technical_series_cache
 from .raw_report import stored_report_raw
 from .repository import record_versions
+from .rules import REPORT_RULES
 from .sectors import report_sector_metrics, stored_sector_metrics
 from .web_moneyflow import stored_moneyflow
 
 
 def grade_research(modules):
-    blockers = [name for name in ("security", "target_date", "target_daily")
-                if modules[name]["status"] != "COMPLETE"]
-    missing = [name for name, value in modules.items() if value["status"] != "COMPLETE"]
-    if blockers:
-        grade = "D"
-    elif any(name in missing for name in ("history", "indicators")):
-        grade = "B"
-    else:
-        grade = "A" if missing else "SSS"
-    return {"grade": grade, "policy_version": "3.0", "grade_scheme": GRADE_SCHEME, "missing_modules": missing,
-            "blocking_issues": blockers, "reasons": {name: modules[name]["reason"] for name in missing},
-            "allowed_sections": ["data_verification"] if grade == "D" else
+    config = REPORT_RULES["quality"]
+    checked = dict(modules)
+    for name in config["required_modules"]:
+        checked.setdefault(name, {"status": "UNKNOWN", "reason": "缺少评级模块"})
+    missing = [name for name, value in checked.items() if value["status"] != config["complete_status"]]
+    for rule in config["rating"]:
+        condition = rule["missing_any"]
+        matches = [name for name in missing if name in condition or "*" in condition]
+        if not condition or matches:
+            break
+    blocked = rule.get("blocking", False)
+    return {"grade": rule["grade"], "policy_version": config["policy_version"], "grade_scheme": GRADE_SCHEME,
+            "missing_modules": missing, "blocking_issues": matches if blocked else [],
+            "reasons": {name: checked[name]["reason"] for name in missing},
+            "allowed_sections": ["data_verification"] if blocked else
             ["data_verification", *(name for name in modules if name not in missing)]}
 
 

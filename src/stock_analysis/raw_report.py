@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from .analysis_metrics import fact, module
+from .evidence import encode_evidence
 from .models import DataError, MARKET_TZ, iso_date, stock_code
 from .quality import release_cutoff
 from .repository import daily_quality
@@ -164,6 +165,8 @@ def verify_report_raw(storage, payload, *, now, source, commit=False):
                         raise ValueError("缺少通过发布核验的不复权日 K")
                     if not _matches_market(row, matches[0]):
                         raise ValueError("网页收盘价或其他核对字段与已入库的不复权日 K 不一致")
+                row["source_evidence"] = {"capture_kind": "MANUAL_TRANSCRIPTION",
+                                          "observation_sha256": encode_evidence(entry)[0]}
                 accepted.append(row)
             except (KeyError, TypeError, AttributeError, ValueError, DataError) as exc:
                 rejected.append({"index": index, "reason": str(exc)})

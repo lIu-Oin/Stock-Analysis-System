@@ -1,5 +1,6 @@
 """Recoverable Markdown archiving and historic evidence references."""
 
+import json
 import os
 import re
 import shutil
@@ -11,8 +12,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
+from .evidence import encode_evidence
+from .migrations import schema_version
 from .models import MARKET_TZ, DataError, stock_code
 from .operations import publish_new_file
+from .quant_results import HISTORY_VERIFICATION_METRIC
 from .report_validation import metadata
 from .report_evidence import report_data_cutoff
 from .storage import MarketStorage
@@ -26,6 +30,8 @@ INDEX_HEADER = (
     "| 日期 | 类型 | 核心行情与等级 | 关键价位及风险 | 验证及观察 | 报告 |\n"
     "|---|---|---|---|---|---|\n"
 )
+HISTORY_LEVEL_LABELS = {"UNTOUCHED": "未触及", "HELD": "触及后守住", "REJECTED": "触及受阻",
+                        "TESTING": "收盘在带内", "INVALIDATED": "越过容差失效", "BOUNDARY_PENDING": "越界待确认"}
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -104,6 +110,10 @@ def history_refs(storage, root, symbol, end, as_of):
             WHERE a.archive_root = ? AND a.symbol = ? AND a.state = 'COMPLETE'
               AND a.data_date <= ? AND e.fetched_at <= ?
         """, (str(root), symbol, end, as_of))}
+        registered = {row["report_path"]: row for row in storage.rows(con, """
+            SELECT report_path, markdown_hash, archive_id, archived_at, data_version, source
+            FROM formal_report_archives WHERE archive_root = ? AND symbol = ? AND data_date <= ?
+        """, (str(root), symbol, end))} if schema_version(con) >= 7 else {}
     candidates = []
     for path in folder.glob("*.md"):
         match = re.search(r"(\d{4}-\d{2}-\d{2})(?:_修订(\d+))?\.md$", path.name)
@@ -118,8 +128,21 @@ def history_refs(storage, root, symbol, end, as_of):
         if len(result["reports"]) >= 3:
             break
         relative = path.relative_to(root).as_posix()
+        archive = registered.get(relative)
+        if archive and (archive["archived_at"] is None or archive["archived_at"] > as_of):
+            if relative not in linked:
+                continue
+            archive = None
+        link = archive or linked.get(relative)
+        index_present = f"](<{path.name}>)".encode() in tracking_content
         try:
-            content = _bounded_bytes(path)
+            content = None if link and _safe(path).stat().st_size > MAX_REPORT_BYTES else _bounded_bytes(path)
+            current_hash = _sha(content) if content is not None else None
+            if link and current_hash != link["markdown_hash"]:
+                result["reports"].append({"path": relative, "date": day, "sha256": current_hash,
+                                          "status": "HASH_CONFLICT", "generated_at": None,
+                                          "index_present": index_present, "version": None})
+                continue
             fields = metadata(content.decode("utf-8-sig"))
             generated = fields.get("报告生成时间", "")
             report_day_matches = (fields["行情基准日"] == day.isoformat() if "行情基准日" in fields
@@ -127,9 +150,8 @@ def history_refs(storage, root, symbol, end, as_of):
             if fields.get("股票代码") != symbol or not report_day_matches or not generated:
                 raise DataError("历史报告身份、日期或时点不可核验")
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", generated):
-                link = linked.get(relative)
-                if link and _sha(content) == link["markdown_hash"]:
-                    instant = link["fetched_at"]
+                if link:
+                    instant = link.get("archived_at") or link["fetched_at"]
                 else:
                     instant = datetime.combine(date.fromisoformat(generated), time.max, MARKET_TZ)
             else:
@@ -147,14 +169,14 @@ def history_refs(storage, root, symbol, end, as_of):
         except (DataError, ValueError, OSError):
             result["unavailable"].append(relative)
             continue
-        current_hash = _sha(content)
-        link = linked.get(relative)
-        state = ("VERIFIED" if link and current_hash == link["markdown_hash"] else
-                 "HASH_CONFLICT" if link else "UNVERIFIED_HISTORICAL")
-        index_present = f"](<{path.name}>)".encode() in tracking_content
-        result["reports"].append({"path": relative, "date": day, "sha256": current_hash,
-                                  "status": state, "generated_at": instant, "index_present": index_present,
-                                  "version": link["report_version"] if state == "VERIFIED" else None})
+        reference = {"path": relative, "date": day, "sha256": current_hash,
+                     "status": "VERIFIED" if link else "UNVERIFIED_HISTORICAL", "generated_at": instant,
+                     "index_present": index_present, "version": link.get("report_version") if link else None}
+        if archive:
+            reference.update(version=archive["archive_id"], archive_id=archive["archive_id"],
+                             archived_at=archive["archived_at"], data_version=archive["data_version"],
+                             source=archive["source"])
+        result["reports"].append(reference)
     return result
 
 
@@ -248,27 +270,60 @@ def verify_archive(item, report):
     return {**item, "state": "COMPLETE", "path": str(target), "tracking_file": str(tracking)}
 
 
-def archive_packet_report(report, root):
+def archive_packet_report(storage, report, root, *, clock):
     root = _private_root(root)
-    stamp = report["data_date"].isoformat()
-    raw = report["payload"]["markdown"].encode("utf-8")
-    digest = _sha(raw)
+    digest = _sha(report["payload"]["markdown"].encode("utf-8"))
+    archive_id = encode_evidence([str(root), report["symbol"], report["source"], report["data_date"],
+                                  report["data_version"], digest])[0]
     with MarketStorage(root / ".research_output")._lock("archive"):
-        folder = _security_folder(root, report["symbol"], metadata(report["payload"]["markdown"])["股票名称"])
-        target = folder / f"{folder.name} {stamp}.md"
-        if target.exists() and _sha(_bounded_bytes(target)) != digest:
-            if not report["payload"].get("revision_reason"):
-                raise DataError("同日修订报告必须说明修订原因")
-            revision = 2
-            while True:
-                target = folder / f"{folder.name} {stamp}_修订{revision:02}.md"
-                if not target.exists() or _sha(_bounded_bytes(target)) == digest:
-                    break
-                revision += 1
-        item = {"archive_root": str(root), "report_path": target.relative_to(root).as_posix(),
-                "tracking_path": (folder / TRACKING).relative_to(root).as_posix(),
-                "markdown_hash": digest, "visibility": "private"}
-        return _write_archive(item, report)
+        with storage.connect() as con, storage.transaction(con):
+            if schema_version(con) < 7:
+                raise DataError("正式归档需要 V7，请按备份及显式迁移流程升级数据库")
+            rows = storage.rows(con, """
+                SELECT * FROM formal_report_archives WHERE archive_root = ? AND symbol = ? AND data_date = ?
+            """, (str(root), report["symbol"], report["data_date"]))
+            item = next((row for row in rows if row["archive_id"] == archive_id), None)
+            if item is None:
+                item = _reserve_packet_archive(con, report, root, archive_id, digest, rows)
+        item["visibility"] = "private"
+        if item["archived_at"] is not None:
+            return verify_archive(item, report)
+        archived = _write_archive(item, report)
+        archived_at = clock()
+        with storage.connect() as con, storage.transaction(con):
+            con.execute("UPDATE formal_report_archives SET archived_at = ? WHERE archive_id = ?",
+                        (archived_at, archive_id))
+        return {**archived, "archived_at": archived_at}
+
+
+def _reserve_packet_archive(con, report, root, archive_id, digest, rows):
+    folder = _security_folder(root, report["symbol"], metadata(report["payload"]["markdown"])["股票名称"])
+    stem = f"{folder.name} {report['data_date']}"
+    occupied = {row["report_path"] for row in rows}
+    occupied.update(path for (path,) in con.execute("""
+        SELECT report_path FROM report_archives WHERE archive_root = ? AND symbol = ? AND data_date = ?
+    """, (str(root), report["symbol"], report["data_date"])).fetchall())
+    revision = 1
+    while True:
+        suffix = f"_修订{revision:02}" if revision > 1 else ""
+        target = folder / f"{stem}{suffix}.md"
+        relative = target.relative_to(root).as_posix()
+        if relative not in occupied and (not target.exists() or _sha(_bounded_bytes(target)) == digest):
+            break
+        if not report["payload"].get("revision_reason"):
+            raise DataError("同日修订报告必须说明修订原因")
+        revision += 1
+    item = {"archive_id": archive_id, "symbol": report["symbol"], "source": report["source"],
+            "data_date": report["data_date"], "data_version": report["data_version"], "markdown_hash": digest,
+            "rules_fingerprint": report["rules_fingerprint"], "validation_status": "REPORT_VALIDATED",
+            "archive_root": str(root), "report_path": relative,
+            "tracking_path": (folder / TRACKING).relative_to(root).as_posix(), "archived_at": None}
+    con.execute("""
+        INSERT INTO formal_report_archives (archive_id, symbol, source, data_date, data_version, markdown_hash,
+            rules_fingerprint, validation_status, archive_root, report_path, tracking_path, archived_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, tuple(item.values()))
+    return item
 
 
 def _write_archive(item, report):
@@ -329,6 +384,76 @@ def _tracking_summary(text, report):
     if SUMMARY_START in text or SUMMARY_END in text:
         raise DataError("档案摘要标记不完整")
     return text.rstrip() + "\n\n" + current + "\n"
+
+
+def sync_history_tracking(storage, symbol, *, as_of):
+    """Replay saved verifications into their tracking files under the archive lock."""
+    with storage.connect_read_only() as con:
+        if schema_version(con) < 7:
+            return {"updated": 0, "issues": []}
+        rows = storage.rows(con, """
+            SELECT a.*, q.trade_date, q.calculation_version, q.result
+            FROM formal_report_archives a JOIN quant_results q
+              ON q.symbol = a.symbol AND q.source = a.source
+             AND json_extract_string(q.result, '$.report.archive_id') = a.archive_id
+             AND json_extract_string(q.result, '$.report.sha256') = a.markdown_hash
+            WHERE a.symbol = ? AND a.archived_at <= ? AND q.calculated_at <= ? AND q.metric = ?
+            ORDER BY a.archive_root, a.tracking_path, q.trade_date, a.archive_id, q.calculation_version
+        """, (symbol, as_of, as_of, HISTORY_VERIFICATION_METRIC))
+    groups = {}
+    for item in rows:
+        groups.setdefault((item["archive_root"], item["tracking_path"]), []).append(item)
+    updated, issues = 0, []
+    for (root, path), items in groups.items():
+        try:
+            count, failures = _sync_tracking_file(Path(root), items)
+            updated += count
+            issues.extend(failures)
+        except (DataError, OSError, UnicodeError) as exc:
+            issues.append({"path": str(Path(root) / path), "reason": str(exc)})
+    return {"updated": updated, "issues": issues}
+
+
+def history_level_details(event):
+    return "、".join(f"{name} {HISTORY_LEVEL_LABELS[level['status']]}" for name, level in event["levels"].items()
+                    if level.get("status") in HISTORY_LEVEL_LABELS)
+
+
+def _sync_tracking_file(root, items):
+    with MarketStorage(root / ".research_output")._lock("archive"):
+        _, tracking = _archive_paths(root, items[0])
+        text = _bounded_bytes(tracking).decode("utf-8-sig")
+        lines, markers, issues = [], [], []
+        for item in items:
+            key = encode_evidence([item["archive_id"], item["trade_date"], item["calculation_version"]])[0]
+            marker = f"<!-- history-verification:{key} -->"
+            count = text.count(marker)
+            if count == 1:
+                continue
+            try:
+                if count > 1:
+                    raise DataError("跟踪档案存在重复的历史验证标识")
+                target, _ = _archive_paths(root, item)
+                if (_sha(_bounded_bytes(target)) != item["markdown_hash"]
+                        or text.count(f"](<{target.name}>)") != 1):
+                    raise DataError("原始报告或归档索引未通过核验")
+            except (DataError, OSError) as exc:
+                issues.append({"path": str(root / item["report_path"]), "reason": str(exc)})
+                continue
+            event = json.loads(item["result"])["events"][0]
+            details = history_level_details(event)
+            lines.append(f"- {item['trade_date']} 核验《{target.stem}》：{details}。{marker}")
+            markers.append(marker)
+        if lines:
+            heading = "## 历史价位验证"
+            section = f"\n\n{heading}\n\n" if heading not in text.splitlines() else "\n"
+            content = (text.rstrip() + section + "\n".join(lines) + "\n").encode("utf-8-sig")
+            _check_size(tracking, content)
+            _atomic_write(tracking, content, replace=True)
+            saved = _bounded_bytes(tracking).decode("utf-8-sig")
+            if any(saved.count(marker) != 1 for marker in markers):
+                raise DataError("历史验证索引未通过核验")
+    return len(lines), issues
 
 
 def record_plan_evaluation(storage, task, evaluation):

@@ -11,6 +11,7 @@ from .web_sources import MARKET_SOURCES, OFFICIAL_SOURCES, SOURCE_ENTRIES, websi
 
 WEB_QUERY_BUDGET = REPORT_RULES["evidence"]["max_urls_per_task"]
 REASONS = frozenset(REPORT_RULES["evidence"]["unavailable_reasons"])
+FIELDS = REPORT_RULES["fields"]
 
 
 def report_tasks(payload):
@@ -45,12 +46,12 @@ def report_tasks(payload):
 
     for side, day in (("current", end), ("previous", previous)):
         for field in MARKET_FIELDS:
-            add("report_raw", f"{side}.{field}", REPORT_RULES["fields"]["market_section"], day,
+            add("report_raw", f"{side}.{field}", FIELDS["market_section"], day,
                 period={"relative_session": side, "end": end} if day is None else None)
     for window in FLOW_WINDOWS:
         start = history_days[-window] if len(history_days) >= window else None
         for band in BANDS:
-            add("moneyflow", f"net_{window}d_{band}", "3.1",
+            add("moneyflow", f"net_{window}d_{band}", FIELDS["moneyflow_section"],
                 end, period={"sessions": window, "start": start, "end": end})
     for kind in ("industry", "concept"):
         raw = modules.get("report_raw", {}).get("facts", {})
@@ -59,14 +60,14 @@ def report_tasks(payload):
                        and str(fact.get("data_date")) == end and fact.get("value") is not None]
         coverage = modules.get("sector_report", {}).get("coverage") or {}
         membership = coverage.get(kind, {})
-        add("sector_report", f"{kind}_membership", "2.1", end,
+        add("sector_report", f"{kind}_membership", FIELDS["sector_membership_section"], end,
             fact=memberships[0] if memberships else
             {"value": membership.get("code") if membership.get("member_confirmed") else None})
     for field in (modules.get("sector_report", {}).get("facts") or {}):
-        add("sector_report", field, "2.3", end)
+        add("sector_report", field, FIELDS["sector_metrics_section"], end)
 
     # An announcement fact does not establish that the official list was searched.
-    add("announcements", "official_list_and_originals", "5.1", end)
+    add("announcements", "official_list_and_originals", FIELDS["announcement_section"], end)
     return tasks
 
 

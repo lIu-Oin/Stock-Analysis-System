@@ -276,9 +276,10 @@ def main(argv=None):
                 result = report_readiness(packet, checks)
                 exit_code = int(not result["ready_for_report"])
             else:
-                result = process_report(packet, read_text(args.markdown), now=service.clock(),
+                result = process_report(packet, read_text(args.markdown), now=service.clock(), storage=storage,
                                         archive_root=REPO / settings.private_archive_root if args.archive else None,
-                                        revision=args.revision, checks=checks, reviewed=args.reviewed)
+                                        archive_clock=service.clock, revision=args.revision, checks=checks,
+                                        reviewed=args.reviewed)
                 exit_code = int(not result.get("valid") and result.get("state") != "COMPLETE")
         elif args.command == "verify-moneyflow":
             if args.evidence == "-" and hasattr(sys.stdin, "reconfigure"):

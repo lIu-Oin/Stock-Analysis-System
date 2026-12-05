@@ -289,6 +289,8 @@ class MarketStorage:
             tables.extend(("research_workflow_tasks", "research_workflow_events", "report_archives"))
         if version >= 6:
             tables.append("quant_results")
+        if version >= 7:
+            tables.append("formal_report_archives")
         counts = {name: connection.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
                   for name in tables}
         return {

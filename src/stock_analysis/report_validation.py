@@ -14,10 +14,7 @@ from .rules import REPORT_RULES
 from .web_moneyflow import BANDS, FLOW_WINDOWS
 from .web_sources import unlisted_urls
 
-CORE_CELLS = {
-    "开盘价": ("open", "CNY"), "最高价": ("high", "CNY"), "最低价": ("low", "CNY"),
-    "收盘价/最新价": ("close", "CNY"), "成交量": ("volume", "股"), "成交额": ("turnover", "CNY"),
-}
+CORE_CELLS = REPORT_RULES["fields"]["core_market"]
 NUMBER = re.compile(r"([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(CNY|万元|亿元|元|万股|万|亿|股|%|倍|百分点|家|交易日|指标值)?$")
 DISPLAY_SCALE = {("万", "股"): 1_000_000, ("万股", "股"): 10_000, ("万元", "CNY"): 10_000,
                  ("亿", "CNY"): 100_000_000, ("亿元", "CNY"): 100_000_000}

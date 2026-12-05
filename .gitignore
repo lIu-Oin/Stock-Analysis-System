@@ -7,7 +7,7 @@ __pycache__/
 *.egg-info/
 /.pytest_cache/
 /tests/*
-!/tests/test_report_workflow.py
+!/tests/test_*.py
 /build/
 /dist/
 

@@ -4,10 +4,12 @@ import json
 from dataclasses import asdict
 
 from .evidence import encode_evidence
-from .models import stock_code
+from .models import DataError, stock_code
 from .pivot_points import METRIC as PIVOT_METRIC, VERSION as PIVOT_VERSION, pivot_reference
 from .price_levels import PARAMETERS, VERSION as LEVEL_VERSION, calculate_levels
 
+HISTORY_VERIFICATION_METRIC = "history.plan_verification"
+HISTORY_VERIFICATION_VERSION = "1.0.0"
 
 def price_level_basis(payload, *, parameters=PARAMETERS):
     indicators = payload["indicators"]
@@ -135,7 +137,7 @@ def persist_results(storage, payload):
         }))
     verification = payload.get("historical_verification")
     if verification:
-        rows.append(("daily", "history.plan_verification", {
+        rows.append(("daily", HISTORY_VERIFICATION_METRIC, {
             "value": verification if verification["status"] == "COMPLETE" else None,
             "reason": verification.get("reason"), "basis": "原始报告价位及后续不复权日 K",
             "inputs": [verification.get("report", {}).get("sha256"), *verification.get("source_refs", [])],
@@ -164,6 +166,34 @@ def persist_results(storage, payload):
                 payload["price_levels"] = json.loads(stored)
             elif stored is not None:
                 fact["value"] = json.loads(stored)
+
+
+def persist_linked_verification(storage, symbol, source, verification, *, as_of):
+    report = verification["report"]
+    archive_id, day = report["archive_id"], verification["end"]
+    key = (symbol, source, day, "daily", HISTORY_VERIFICATION_METRIC,
+           encode_evidence({"archive_id": archive_id})[1], "none",
+           encode_evidence([archive_id, day])[0], HISTORY_VERIFICATION_VERSION)
+    with storage.connect() as con, storage.transaction(con):
+        archive = con.execute("""
+            SELECT markdown_hash, data_version FROM formal_report_archives
+            WHERE archive_id = ? AND symbol = ? AND source = ? AND data_date = ? AND archived_at <= ?
+        """, (archive_id, symbol, source, report["date"], as_of)).fetchone()
+        if archive != (report["sha256"], report["data_version"]):
+            raise DataError("历史验证缺少匹配的正式报告归档记录")
+        verification = {**verification, "verified_at": as_of,
+                        "calculation_version": HISTORY_VERIFICATION_VERSION}
+        con.execute("""
+            INSERT INTO quant_results
+                (symbol, source, trade_date, period, metric, parameters, price_basis, input_hash, calculation_version,
+                 calculated_at, sample_start, sample_end, source_refs, calculation_basis, result)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT DO NOTHING
+        """, (*key, as_of, verification["start"], day,
+              encode_evidence([archive_id, report["sha256"], *verification["source_refs"]])[1],
+              encode_evidence({"basis": "原始报告价位及后续不复权日 K"})[1], encode_evidence(verification)[1]))
+        stored, = _read_result(con, key)
+    return json.loads(stored)
 
 
 def query_results(storage, symbol, trade_date, *, metric=None):

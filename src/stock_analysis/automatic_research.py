@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import duckdb
 
-from .archive import REPO, history_refs
+from .archive import REPO, history_refs, sync_history_tracking
 from .collection import collect_stock, five_year_start
 from .config import Settings
 from .endpoint_registry import authorized_endpoints
@@ -16,7 +16,7 @@ from .evaluation import evaluate_history_report
 from .models import MARKET_TZ, DataError, MarketError
 from .migrations import schema_version
 from .quality import release_cutoff
-from .quant_results import persist_results
+from .quant_results import persist_linked_verification, persist_results
 from .repository import calendar_quality
 from .report_evidence import report_data_cutoff, report_protocol
 from .report_readiness import evidence_readiness
@@ -156,15 +156,21 @@ def _run(service, query, *, fetch, settings, budget):
     } if grade != "D" else {}
     payload["collection"] = context
     payload["report_protocol"] = protocol
+    tracking = None
     if grade != "D":
         payload["report_data_cutoff"] = report_data_cutoff(target)
-        payload["historical_verification"] = evaluate_history_report(
-            service, symbol, payload["historical_research"], target, cutoff,
-        )
-        persist_results(storage, {**payload, "analysis_modules": {}, "price_levels": None})
+        verification = evaluate_history_report(service, symbol, payload["historical_research"], target, cutoff)
+        payload["historical_verification"] = verification
+        if verification["status"] == "COMPLETE" and verification["report"].get("archive_id"):
+            payload["historical_verification"] = persist_linked_verification(
+                storage, symbol, service.source, verification, as_of=cutoff,
+            )
+        else:
+            persist_results(storage, {**payload, "analysis_modules": {}, "price_levels": None})
+        tracking = sync_history_tracking(storage, symbol, as_of=cutoff)
     for period in ("daily", "weekly"):
         payload["indicators"][period]["rows"] = []
     version = encode_evidence(payload)[0]
     return {"status": "BLOCKED_DATA_QUALITY" if grade == "D" else "EVIDENCE_READY",
             "symbol": symbol, "data_version": version, "packet": payload,
-            "execution": evidence_readiness(payload, version)}
+            "execution": evidence_readiness(payload, version), "history_tracking": tracking}

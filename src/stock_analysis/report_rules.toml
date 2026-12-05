@@ -4,13 +4,38 @@ version = 1
 scheme = "SSS/A/B/D"
 formal_grades = ["SSS", "A", "B"]
 trade_plan_grades = ["SSS", "A"]
+policy_version = "3.0"
+complete_status = "COMPLETE"
+required_modules = ["security", "target_date", "target_daily", "history", "indicators", "sector", "financials", "valuation", "moneyflow", "news"]
+
+[[quality.rating]]
+grade = "D"
+blocking = true
+missing_any = ["security", "target_date", "target_daily"]
+
+[[quality.rating]]
+grade = "B"
+missing_any = ["history", "indicators"]
+
+[[quality.rating]]
+grade = "A"
+missing_any = ["*"]
+
+[[quality.rating]]
+grade = "SSS"
+missing_any = []
 
 [evidence]
 max_urls_per_task = 3
 unavailable_reasons = ["NOT_PUBLISHED", "NO_MATCH", "INCOMPLETE_WINDOW", "SOURCE_CONFLICT", "SOURCE_ERROR"]
 
 [fields]
+core_market = { "开盘价" = ["open", "CNY"], "最高价" = ["high", "CNY"], "最低价" = ["low", "CNY"], "收盘价/最新价" = ["close", "CNY"], "成交量" = ["volume", "股"], "成交额" = ["turnover", "CNY"] }
 market_section = "1.1"
+moneyflow_section = "3.1"
+sector_membership_section = "2.1"
+sector_metrics_section = "2.3"
+announcement_section = "5.1"
 market = { turnover_rate = "%", market_cap = "CNY", float_market_cap = "CNY" }
 market_labels = { "换手率" = "turnover_rate", "总市值" = "market_cap", "流通市值" = "float_market_cap" }
 moneyflow_windows = [1, 3, 5, 10, 20]

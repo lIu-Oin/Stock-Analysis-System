@@ -82,7 +82,7 @@ def price_level_stats(storage, symbol):
 
 def evaluate_history_report(service, symbol, references, end, cutoff):
     candidates = [(item, root) for root, group in references.items() for item in group["reports"]
-                  if item["status"] != "HASH_CONFLICT"]
+                  if item["status"] != "HASH_CONFLICT" and item.get("source", service.source) == service.source]
     if not candidates:
         return {"status": "UNKNOWN", "reason": "缺少可核验的上一份原始报告"}
     previous, root = max(candidates, key=lambda pair: (pair[0]["date"], pair[0]["generated_at"]))
@@ -120,8 +120,10 @@ def evaluate_history_report(service, symbol, references, end, cutoff):
     if not quality["formal_ready"] or not bars:
         return {"status": "UNKNOWN", "report": previous, "reason": "后续不复权行情覆盖或发布核验不足"}
     next_bar = min(bars, key=lambda bar: bar["trade_date"])
-    if previous["generated_at"] >= datetime.combine(next_bar["trade_date"], time(9, 15), MARKET_TZ):
-        return {"status": "UNKNOWN", "report": previous, "reason": "原报告生成时次日行情已开始，无法用整根日 K 事前核验"}
+    first_visible = max(previous["generated_at"], previous.get("archived_at", previous["generated_at"]))
+    if first_visible >= datetime.combine(next_bar["trade_date"], time(9, 15), MARKET_TZ):
+        return {"status": "UNKNOWN", "report": previous,
+                "reason": "原报告首次可核验的时点不早于次日集合竞价，无法用整根日 K 事前核验"}
     comparable = service.plan_price_comparability(symbol, previous["date"], next_bar["trade_date"], as_of=cutoff)
     if comparable["status"] != "COMPARABLE":
         return {"status": comparable["status"], "report": previous, "reason": comparable["reason"]}
